@@ -655,10 +655,14 @@ def Multi_Combined(prepared, out_name):
     #Export
     with open(out_name, 'w') as fp:
         fp.write("Multi-Angle analysis - Method: " + last_method + " - mean decay rate from the 2nd order cumulant fit\n\n")
-        fp.write("|File|Angle (deg)|q^2 (1/m^2)|Gamma (1/s)|D_app (m^2/s)|R_app (nm)|\n")
+        #Columns separated by spaces (fixed width). File: name of the exported files of the data set, without spaces
+        names = [os.path.basename(p['set']['file']).replace(' ', '_') for p in prepared]
+        width = max([len(n) for n in names] + [4]) + 2
+        header = ["File", "Angle_(deg)", "q^2_(1/m^2)", "Gamma_(1/s)", "D_app_(m^2/s)", "R_app_(nm)"]
+        fp.write(" " + header[0].ljust(width) + "".join(h.ljust(14) for h in header[1:]).rstrip() + "\n")
         for index, p in enumerate(prepared):
-            fp.write("|" + p['set']['name'] + "|" + str(p['angle']) + "|" + fmt(q2[index]) + "|" + fmt(Gamma[index]) + "|"
-                     + fmt(D_app[index]) + "|" + fmt(R_app[index]) + "|\n")
+            cells = [str(p['angle']), fmt(q2[index]), fmt(Gamma[index]), fmt(D_app[index]), fmt(R_app[index])]
+            fp.write(" " + names[index].ljust(width) + "".join(c.ljust(14) for c in cells).rstrip() + "\n")
         fp.write("\n")
         if (fit is None):
             fp.write("Gamma vs q^2 fit: at least two different angles are needed\n")
@@ -1374,9 +1378,10 @@ def Export_L_Curve(RegPar, Resid, SmoothNorm, Curvature, index_opt):
     with open(Output_Name("_L_Curve.txt"), 'w') as fp:
         if (index_opt is not None):
             fp.write("Optimal Alpha (maximum curvature): " + str(float('%.3g' % RegPar[index_opt])) + "\n\n")
-        fp.write("|Reg. Param |Residual   |Smoothness |Curvature  |\n\n")
+        #Columns separated by spaces (fixed width)
+        fp.write(" Reg_Param  Residual   Smoothness Curvature\n\n")
         for index in range(len(RegPar)):
-            fp.write("|" + "|".join(cell(v) for v in (RegPar[index], Resid[index], SmoothNorm[index], Curvature[index])) + "|\n")
+            fp.write(" " + "".join(cell(v) for v in (RegPar[index], Resid[index], SmoothNorm[index], Curvature[index])).rstrip() + "\n")
     return
 
 #Write the fit data, error, R-dist, Prob and Tau of the last analysis
@@ -1438,8 +1443,9 @@ def ExportParams():
 
     with open(Output_Name("_FitParam.txt"), 'w') as fp:
         fp.write('Fit Parameters for Gamma Distribution \n')
-        fp.write("|Mean (1/s)  |Standard Dev|Skew        |Excess Kurt\n\n")
-        fp.write("|" + "|".join(fmt(v, 12) for v in values))
+        #Columns separated by spaces (fixed width)
+        fp.write(" " + "".join(h.ljust(13) for h in ("Mean_(1/s)", "Standard_Dev", "Skew", "Excess_Kurt")).rstrip() + "\n\n")
+        fp.write(" " + "".join(fmt(v, 13) for v in values).rstrip() + "\n")
 
     ParamPop = 'Fit Parameters for Gamma Distribution \n'
     ParamPop = ParamPop + " |Mean (1/s)  |Stand. Dev|Skew        |Excess Kurt"

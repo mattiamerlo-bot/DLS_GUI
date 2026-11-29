@@ -213,6 +213,11 @@ def Distrubution(mean,sigma,skew,kurt,min,max):
     y0 = np.divide(y0,np.sum((y0)))
     return x0 , y0
 
+#Conversion factor from the time unit of the data files to seconds
+TIME_FACTORS = {'s': 1, 'ms': 1e-3, 'µs': 1e-6}
+def Time_Factor():
+    return TIME_FACTORS[select_time_type.get()]
+
 #Load data and get the plots G2 plot up and running
 def LoadData():
     #Initialize global varibles
@@ -251,10 +256,7 @@ def LoadData():
     filenameshort = os.path.basename(filename)
     button_data.configure(text=filenameshort)
 
-    if(select_time_type.get() == "s"):
-        TimeFactor = 1
-    else:
-        TimeFactor = 10**(-6)
+    TimeFactor = Time_Factor()
 
     #Import the data into the global vectors preallocated
     tau = file_data[:,0]*TimeFactor
@@ -291,11 +293,7 @@ def MultiAngle():
         global filesMulti
         global File_Names_Long
 
-        Time = select_time_type.get()
-        if(Time == "s"):
-            TimeFactor = 1
-        else:
-            TimeFactor = 10**(-6)
+        TimeFactor = Time_Factor()
 
         root.directory = filedialog.askdirectory()
         path = root.directory
@@ -1373,10 +1371,7 @@ button_file = Button(root,text="Load Data", command= LoadData)
 button_file.place(height=30,width=100, x=10, y=0)
 
 #Set the time scale
-time_type = [
-    's',
-    'µs'
-]
+time_type = list(TIME_FACTORS)
 #Hold the value that the user selects
 select_time_type = StringVar()
 select_time_type.set('µs')

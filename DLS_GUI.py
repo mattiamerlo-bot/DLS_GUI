@@ -1388,28 +1388,29 @@ def Write_FitData():
     Tau_len = len(tau)
     largest = max(Tau_len, R_len)
 
+    #Columns separated by spaces (fixed width, empty cells where a column is shorter)
     #Three cases equal length, tau larger and R-size larger
     with open(Output_Name("_FitData.txt"), 'w') as fp:
         #Alpha used by the method (NNLS: no regularization, the other methods do not use it)
         alpha_text = str(Entry_regularization.get()) if last_method in ("Contin", "REPES") else ("0" if last_method == "NNLS" else "N/A")
-        fp.write("|Method: "+ last_method+"|Alpha: "+ alpha_text+"|"+"|Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+"|"+"\n\n")
-        fp.write("|Tau      |G2 Fit      |Error     |R-Size   |Prob \n\n")
+        fp.write(" Method: "+ last_method+" Alpha: "+ alpha_text+" "+" Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+" "+"\n\n")
+        fp.write(" Tau       G2_Fit       Error      R-Size    Prob \n\n")
 
         for index in range(largest):
             #Account for when tau is larger than R
             if(index > R_len-1):
-                fp.write("|"+str(float('%.5g' % tau[index]))+" "*(9-len(str(float('%.5g' % tau[index]))))+"|"+str(float('%.5g' % Fit_data[index]))+" "*(9-len(str(float('%.5g' % Fit_data[index]))))+"|"+str(float('%.4g' % error[index])) + " " * (10 - len(str(float('%.4g' % error[index])))) + "|\n")
+                fp.write(" "+str(float('%.5g' % tau[index]))+" "*(9-len(str(float('%.5g' % tau[index]))))+" "+str(float('%.5g' % Fit_data[index]))+" "*(9-len(str(float('%.5g' % Fit_data[index]))))+" "+str(float('%.4g' % error[index])) + " " * (10 - len(str(float('%.4g' % error[index])))) + " \n")
 
             elif(index > Tau_len-1):
-                fp.write("|"+"         "+"|"+"         "+"|"+ "         "
-                         + "|" + str(float('%.5g' % r_dist[index])) + " " * (9 - len(str(float('%.5g' % r_dist[index]))))
-                         + "|" + str(float('%.5g' % prob[index])) + " " * (12 - len(str(float('%.5g' % prob[index]))))
-                         + "|\n")
+                fp.write(" "+"         "+" "+"         "+" "+ "         "
+                         + " " + str(float('%.5g' % r_dist[index])) + " " * (9 - len(str(float('%.5g' % r_dist[index]))))
+                         + " " + str(float('%.5g' % prob[index])) + " " * (12 - len(str(float('%.5g' % prob[index]))))
+                         + " \n")
             else:
-                fp.write("|"+str(float('%.5g' % tau[index]))+" "*(9-len(str(float('%.5g' % tau[index]))))+"|"+str(float('%.5g' % Fit_data[index]))+" "*(9-len(str(float('%.5g' % Fit_data[index]))))+"|"+str(float('%.4g' % error[index])) + " " * (10 - len(str(float('%.4g' % error[index]))))
-                         + "|" + str(float('%.5g' % r_dist[index])) + " " * (9 - len(str(float('%.5g' % r_dist[index]))))
-                         + "|" + str(float('%.5g' % prob[index])) + " " * (12 - len(str(float('%.5g' % prob[index]))))
-                         + "|\n")
+                fp.write(" "+str(float('%.5g' % tau[index]))+" "*(9-len(str(float('%.5g' % tau[index]))))+" "+str(float('%.5g' % Fit_data[index]))+" "*(9-len(str(float('%.5g' % Fit_data[index]))))+" "+str(float('%.4g' % error[index])) + " " * (10 - len(str(float('%.4g' % error[index]))))
+                         + " " + str(float('%.5g' % r_dist[index])) + " " * (9 - len(str(float('%.5g' % r_dist[index]))))
+                         + " " + str(float('%.5g' % prob[index])) + " " * (12 - len(str(float('%.5g' % prob[index]))))
+                         + " \n")
     return
 
 #Export the fit data,error,R-dist, Prob and Tau from the multiangle algorithuim

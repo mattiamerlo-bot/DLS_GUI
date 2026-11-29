@@ -397,6 +397,11 @@ def MultiAngle():
     #Combined analysis of the angles (Gamma vs q^2 fit) at the end of Run Multi
     Combined_Analysis = BooleanVar(AngleWindow, value=True)
     Checkbutton(Frame_Buttons, text="Γ vs q² fit", variable=Combined_Analysis).pack(side='right', padx=5, pady=5)
+    #Number of first points ignored in every data set (after the invalid ones, <= 0, removed automatically)
+    Entry_Skip = Entry(Frame_Buttons, width=4)
+    Entry_Skip.insert(0, "0")
+    Entry_Skip.pack(side='right', pady=5)
+    Label(Frame_Buttons, text="Skip first points:").pack(side='right', padx=(5, 0), pady=5)
     Label(AngleWindow, text="Files: 1st column tau, then one g2 column per angle. Angles in the file names (e.g. 26deg) "
           "or in the header of a multi-column file are filled in automatically", fg='gray30', wraplength=620,
           justify='left').pack(anchor='w', padx=5)
@@ -487,6 +492,15 @@ def MultiAngle():
             if(not 0 < angle < 180):
                 raise ValueError("The scattering angle must be between 0 and 180 degrees (" + data_set['name'] + ").")
             angles.append(angle)
+        try:
+            n_skip = int(Entry_Skip.get().strip() or "0")
+        except ValueError:
+            raise ValueError("Skip first points must be an integer number (0 to use all the points).")
+        if (n_skip < 0):
+            raise ValueError("Skip first points cannot be negative.")
+        for data_set in Multi_Sets:
+            if (len(data_set['g2']) - n_skip < 10):
+                raise ValueError("Skip first points is too large: less than 10 points left in " + data_set['name'] + ".")
         Read_Physical_Parameters()
         if (Entry_regularization.get() == ""):
             Entry_regularization.insert(0, '0.5')
@@ -498,17 +512,17 @@ def MultiAngle():
         #mean decay rate from the 2nd order cumulant fit (z-average, used for the size range and the Gamma vs q^2 fit)
         prepared = []
         for data_set, angle in zip(Multi_Sets, angles):
-            tau_s = data_set['tau_raw'] * TimeFactor
-            g2_s = data_set['g2']
+            tau_s = data_set['tau_raw'][n_skip:] * TimeFactor
+            g2_s = data_set['g2'][n_skip:]
             tau_low, tau_high = Default_Baseline_Range(tau_s)
             B_s = Compute_Baseline(tau_s, g2_s, tau_low, tau_high)
             try:
                 g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Multi_Default_Beta(g2_s))
-            except ValueError as error:
-                #Beta is the mean of the first two points: invalid first channels of the correlator (e.g. -1) break it
-                raise ValueError(data_set['name'] + " (angle " + str(angle) + "): " + str(error) + "\nIn Multi-Angle beta "
-                                 "is the median of the first 5 valid points: if the first rows of the file are "
-                                 "noisy delete them and load the file again.")
+            except ValueError as exc:
+                #Noisy first channels of the correlator can still give a wrong beta
+                raise ValueError(data_set['name'] + " (angle " + str(angle) + "): " + str(exc) + "\nIn Multi-Angle beta "
+                                 "is the median of the first 5 points used: increase Skip first points if the first "
+                                 "channels are noisy.")
             q_s = Scattering_Vector(angle)
             Param2, _ = Cumulant_Fit(2, tau_s, g2Norm_s, B_s, beta_s)
             prepared.append({'set': data_set, 'angle': angle, 'q': q_s, 'tau': tau_s, 'g2': g2_s, 'B': B_s,

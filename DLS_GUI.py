@@ -19,7 +19,7 @@ root.geometry("1050x725")#(x,y)
 #Import Maplotlib to plot data
 import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib.ticker import NullFormatter
+from matplotlib.ticker import NullFormatter, LogLocator, MaxNLocator, FuncFormatter
 matplotlib.use("TkAgg")
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,NavigationToolbar2Tk)
@@ -205,7 +205,8 @@ def Distrubution(mean,sigma,skew,kurt,min,max):
         x0L = np.linspace(max,mean,half)
         x0R = np.linspace(mean,min,half)
         Plot_prob.set_xscale('linear')
-    x0 = np.concatenate((x0L,x0R))
+    #Decreasing decay rate (increasing radius) also when the mean is outside the size range set by the user
+    x0 = np.sort(np.concatenate((x0L,x0R)))[::-1]
 
     #Get the distribution data and normalize it to sum up to 1
     #pdf_mvsk expects [mean, variance, skewness, excess kurtosis]
@@ -1206,100 +1207,58 @@ def round_down(n, decimals=0):
     multiplier = 10 ** decimals
     return math.floor(n * multiplier) / multiplier
 
-#Plot the R-dsit
+#Plot the R-dist. The x range is computed from all the distributions in the plot (the first line is the empty place
+#holder): it covers the points above 0.1% of the peak of each distribution, with a margin, inside the radius grid
 def Plot_Prob(xdata,ydata,color,labels):
-
-    if(select_dist_type.get() == "Logarithmic"):
-        dist = 0
-        Plot_prob.set_xscale('log')
-    else:
-        dist = 1
-        Plot_prob.set_xscale('linear')
-
+    log_scale = (select_dist_type.get() == "Logarithmic")
+    Plot_prob.set_xscale('log' if log_scale else 'linear')
     Plot_prob.plot(xdata, ydata, color =color,marker='o',label = labels,markersize = 3)
     Plot_prob.legend(loc = 'upper right',frameon=True)
-    #Find the range of points that satisfy criteria
-    #FInd index of max and min range
-    #Figure out how to adapt to log plot
-    minX =0
-    maxX =0
-    tol = 10**-4
-    for index in range(len(ydata)):
-        if(tol<ydata[index] and minX==0):
-            minX = xdata[index]
-            maxX = xdata[index]
-        elif(tol < ydata[index] and minX > 0):
-            maxX = xdata[index]
-    #Get the rounding based on dist type
-    #old___ will be used to find the place holder (i.e tens ones hundreds etc)
-    oldmax = maxX
-    oldmin  = minX
-    #Get the lowest Exponent Value
-    c = 1
-    pos_nums = []
-    while minX !=0 :
-            z = minX % 10
-            pos_nums.append(z*c)
-            minX = minX //10
-            c = c*10
-    minX = 10**(len(pos_nums)-1)
-    #Check if Max is too close to a power of ten add decrease by a power of ten
 
-    if(oldmin/minX < 2.5):
-        minX = 10**(len(pos_nums)-2)
+    grid_min, grid_max, sig_min, sig_max = np.inf, -np.inf, np.inf, -np.inf
+    for line in Plot_prob.lines[1:]:
+        x_line = np.asarray(line.get_xdata(), dtype=float)
+        y_line = np.asarray(line.get_ydata(), dtype=float)
+        ok = np.isfinite(x_line) & np.isfinite(y_line)
+        if (log_scale):
+            ok &= x_line > 0
+        if (not np.any(ok)):
+            continue
+        x_line, y_line = x_line[ok], y_line[ok]
+        grid_min, grid_max = min(grid_min, x_line.min()), max(grid_max, x_line.max())
+        peak = y_line.max()
+        significant = x_line[y_line > 1e-3 * peak] if peak > 0 else x_line
+        if (len(significant)):
+            sig_min, sig_max = min(sig_min, significant.min()), max(sig_max, significant.max())
+    if (not np.isfinite(grid_min) or grid_min == grid_max):
+        canvas_prob.draw_idle()
+        return
+    if (not np.isfinite(sig_min)):
+        sig_min, sig_max = grid_min, grid_max
 
-    #Get the highest exponent value
-    c = 1
-    pos_nums = []
-    while maxX != 0 :
-            z = maxX % 10
-            pos_nums.append(z*c)
-            maxX = maxX // 10
-            c = c*10
-    maxX = 10**(len(pos_nums))
-
-    #Check if Max is too close to a power of ten add another power of ten
-    if(oldmax/maxX > 0.75):
-        maxX = 10**(len(pos_nums)+1)
-
-    #Check if the power falls above the set point ranges
-    if(minX < min(xdata)):
-        minX = min(xdata)
-    if(maxX > max(xdata)):
-        maxX = max(xdata)
-    #If the distribution is log type
-    if(dist==0):
-        x_labels = np.logspace(np.log10(minX),np.log10(maxX),5)
-    #If the dist type is linear
+    if (log_scale):
+        #Margin of a quarter of decade on each side, at least half a decade shown
+        lo, hi = np.log10(sig_min) - 0.25, np.log10(sig_max) + 0.25
+        if (hi - lo < 0.5):
+            mid = 0.5 * (lo + hi)
+            lo, hi = mid - 0.25, mid + 0.25
+        x_min, x_max = max(10 ** lo, grid_min), min(10 ** hi, grid_max)
     else:
-        #Give the graph a 20 percent over and under shoot of the non-zero components
-        #Get the minimum and maximum for the linear dist
-        # Check if the power falls above the set point ranges
-        oldmin = round_down(oldmin,-len(str(int(oldmin))))
-        oldmax = round_up(oldmax,1-len(str(int(oldmax))))
-        #oldmin = oldmin - 0.50 * oldmin
-        #oldmax = oldmax+0.5*oldmax
-        if (oldmin-0.50*oldmin < min(xdata)):
-            oldmin = min(xdata)
-        if (oldmax+0.50*oldmax > max(xdata)):
-            oldmax = max(xdata)
-        x_labels = np.linspace(oldmin , oldmax,5)
+        span = sig_max - sig_min
+        if (span <= 0):
+            span = 0.1 * (grid_max - grid_min)
+        x_min, x_max = max(sig_min - 0.2 * span, grid_min), min(sig_max + 0.2 * span, grid_max)
 
-    x_labels[0] = np.round(x_labels[0])
-    x_labels[1] = np.round(x_labels[1])
-    x_labels[2] = np.round(x_labels[2])
-    x_labels[3] = np.round(x_labels[3])
-    x_labels[4] = np.round(x_labels[4])
-
-
-
-    #Insert Code to Remove previos axis (okay if none before the algorthuim will push forward
+    Plot_prob.set_xlim([x_min, x_max])
+    #Automatic ticks with plain numbers (e.g. 0.5, 1, 10, 100) also below 1 nm
+    if (log_scale):
+        Plot_prob.xaxis.set_major_locator(LogLocator(base=10))
+        Plot_prob.xaxis.set_minor_locator(LogLocator(base=10, subs=np.arange(2, 10)))
+    else:
+        Plot_prob.xaxis.set_major_locator(MaxNLocator(nbins=6))
+    Plot_prob.xaxis.set_major_formatter(FuncFormatter(lambda v, pos: '%g' % v))
     Plot_prob.xaxis.set_minor_formatter(NullFormatter())
     Plot_prob.yaxis.set_minor_formatter(NullFormatter())
-    Plot_prob.set_xlim([x_labels[0],x_labels[4]])
-    #Prevent Minor Tick Labeling From Interfering with Plots
-    Plot_prob.set_xticks(x_labels)
-    Plot_prob.set_xticklabels(x_labels)
     canvas_prob.draw_idle()
 
 #Plot the data or data firs

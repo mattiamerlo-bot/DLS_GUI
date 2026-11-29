@@ -480,7 +480,13 @@ def MultiAngle():
             g2_s = data_set['g2']
             tau_low, tau_high = Default_Baseline_Range(tau_s)
             B_s = Compute_Baseline(tau_s, g2_s, tau_low, tau_high)
-            g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Default_Beta(g2_s))
+            try:
+                g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Default_Beta(g2_s))
+            except ValueError as error:
+                #Beta is the mean of the first two points: invalid first channels of the correlator (e.g. -1) break it
+                raise ValueError(data_set['name'] + " (angle " + str(angle) + "): " + str(error) + "\nIn Multi-Angle beta "
+                                 "is the mean of the first two points: if the first rows of the file are invalid "
+                                 "(e.g. -1 or negative values) delete them and load the file again.")
             q_s = Scattering_Vector(angle)
             Param2, _ = Cumulant_Fit(2, tau_s, g2Norm_s, B_s, beta_s)
             prepared.append({'set': data_set, 'angle': angle, 'q': q_s, 'tau': tau_s, 'g2': g2_s, 'B': B_s,
@@ -591,15 +597,18 @@ def Multi_Combined(prepared, out_name):
 
     fit = None
     if (n_angles >= 2):
-        A = np.column_stack((q2, np.ones(len(q2))))
+        #q^2 (~1e14 1/m^2) is scaled to order 1: otherwise the matrix is so ill-conditioned that lstsq drops the intercept
+        q2_scale = float(np.mean(q2))
+        A = np.column_stack((q2 / q2_scale, np.ones(len(q2))))
         coef, _, _, _ = np.linalg.lstsq(A, Gamma, rcond=None)
-        D, Gamma0 = coef
+        D, Gamma0 = coef[0] / q2_scale, coef[1]
         sigma_D = sigma_G0 = float('nan')
         if (len(q2) > 2):
             residual = Gamma - A.dot(coef)
             s2 = np.sum(residual ** 2) / (len(q2) - 2)
             cov = s2 * np.linalg.inv(A.T.dot(A))
             sigma_D, sigma_G0 = np.sqrt(np.diag(cov))
+            sigma_D = sigma_D / q2_scale
         R_h = boltzman_con * temperature / (6 * np.pi * viscosity * D) * 10 ** 9
         sigma_R = abs(R_h * sigma_D / D)
         fit = (D, sigma_D, Gamma0, sigma_G0, R_h, sigma_R)

@@ -310,6 +310,21 @@ def Angle_From_Name(name):
     match = ANGLE_IN_NAME.search(name)
     return match.group(1).replace(',', '.') if match else ""
 
+#First channels of the correlator that are not valid (e.g. -1, 0 or negative values, written by some correlators
+#before the first real lag time): they are removed from the start of a data set of the Multi-Angle analysis
+def Trim_Invalid_Start(tauLC, g2LC):
+    tauLC, g2LC = np.asarray(tauLC, dtype=float), np.asarray(g2LC, dtype=float)
+    valid = np.flatnonzero(g2LC > 0)
+    first = int(valid[0]) if len(valid) else len(g2LC)
+    if (len(g2LC) - first < 3):
+        raise ValueError("less than 3 valid points (all the values are zero or negative)")
+    return tauLC[first:], g2LC[first:], first
+
+#Default beta of the Multi-Angle analysis: median of the first 5 points, so that a single noisy first channel does
+#not change it (the mean of the first two points is used for a single file, where beta can be set by hand)
+def Multi_Default_Beta(g2LC):
+    return float(np.median(np.asarray(g2LC, dtype=float)[:5]))
+
 #Files written by this GUI: never loaded as data
 EXPORT_SUFFIXES = ("_FitData.txt", "_FitParam.txt", "_L_Curve.txt", "_MultiAngle.txt")
 
@@ -340,7 +355,8 @@ def Read_Data_Sets(path):
     Default_Baseline_Range(data[:, 0])
     name = os.path.basename(path)
     if (n_cols == 2):
-        return [(name, path, data[:, 0], data[:, 1], Angle_From_Name(name))]
+        tau_c, g2_c, n_cut = Trim_Invalid_Start(data[:, 0], data[:, 1])
+        return [(name, path, tau_c, g2_c, Angle_From_Name(name), n_cut)]
     #Angles from the header: one number for each g2 column
     angles = [""] * (n_cols - 1)
     if (header is not None):
@@ -353,8 +369,12 @@ def Read_Data_Sets(path):
     root_name, ext = os.path.splitext(path)
     sets = []
     for col in range(1, n_cols):
-        sets.append((name + " [col " + str(col + 1) + "]", root_name + "_col" + str(col + 1) + ext,
-                     data[:, 0], data[:, col], angles[col - 1]))
+        set_name = name + " [col " + str(col + 1) + "]"
+        try:
+            tau_c, g2_c, n_cut = Trim_Invalid_Start(data[:, 0], data[:, col])
+        except ValueError as error:
+            raise ValueError(set_name + ": " + str(error))
+        sets.append((set_name, root_name + "_col" + str(col + 1) + ext, tau_c, g2_c, angles[col - 1], n_cut))
     return sets
 
 #Multi-Angle analysis. Each data set is analysed on its own (same method and settings of the main window, the
@@ -436,8 +456,10 @@ def MultiAngle():
         TimeFactor = Time_Factor()
         Label(Frame_Rows, text="Data set", anchor='w').grid(row=0, column=0, sticky='w', padx=5)
         Label(Frame_Rows, text="Angle (" + u"\N{DEGREE SIGN}" + ")").grid(row=0, column=1, padx=5)
-        for name, export_path, tau_raw, g2_raw, angle_text in sets:
+        Label(Frame_Rows, text="Invalid first points removed").grid(row=0, column=2, padx=5)
+        for name, export_path, tau_raw, g2_raw, angle_text, n_cut in sets:
             row = len(Multi_Sets) + 1
+            Label(Frame_Rows, text=str(n_cut)).grid(row=row, column=2, padx=5)
             Entry_FileName = Entry(Frame_Rows, width=45)
             Entry_FileName.insert(0, name)
             Entry_FileName.config(state='readonly')
@@ -481,12 +503,12 @@ def MultiAngle():
             tau_low, tau_high = Default_Baseline_Range(tau_s)
             B_s = Compute_Baseline(tau_s, g2_s, tau_low, tau_high)
             try:
-                g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Default_Beta(g2_s))
+                g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Multi_Default_Beta(g2_s))
             except ValueError as error:
                 #Beta is the mean of the first two points: invalid first channels of the correlator (e.g. -1) break it
                 raise ValueError(data_set['name'] + " (angle " + str(angle) + "): " + str(error) + "\nIn Multi-Angle beta "
-                                 "is the mean of the first two points: if the first rows of the file are invalid "
-                                 "(e.g. -1 or negative values) delete them and load the file again.")
+                                 "is the median of the first 5 valid points: if the first rows of the file are "
+                                 "noisy delete them and load the file again.")
             q_s = Scattering_Vector(angle)
             Param2, _ = Cumulant_Fit(2, tau_s, g2Norm_s, B_s, beta_s)
             prepared.append({'set': data_set, 'angle': angle, 'q': q_s, 'tau': tau_s, 'g2': g2_s, 'B': B_s,

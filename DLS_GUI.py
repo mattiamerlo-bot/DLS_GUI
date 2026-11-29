@@ -374,6 +374,9 @@ def MultiAngle():
     Button(Frame_Buttons, text="Load Folder", command=lambda: LoadMulti()).pack(side='left', padx=5, pady=5)
     Button(Frame_Buttons, text="Load Multi-Column File", command=lambda: LoadMultiFile()).pack(side='left', padx=5, pady=5)
     Button(Frame_Buttons, text="Run Multi", command=lambda: RunMulti()).pack(side='right', padx=5, pady=5)
+    #Combined analysis of the angles (Gamma vs q^2 fit) at the end of Run Multi
+    Combined_Analysis = BooleanVar(AngleWindow, value=True)
+    Checkbutton(Frame_Buttons, text="Γ vs q² fit", variable=Combined_Analysis).pack(side='right', padx=5, pady=5)
     Label(AngleWindow, text="Files: 1st column tau, then one g2 column per angle. Angles in the file names (e.g. 26deg) "
           "or in the header of a multi-column file are filled in automatically", fg='gray30', wraplength=620,
           justify='left').pack(anchor='w', padx=5)
@@ -572,7 +575,8 @@ def MultiAngle():
             beta, B, data_normal = main_beta, main_B, main_normal
             results_ready = False
 
-        Multi_Combined(prepared, Multi_Folder[0])
+        if (Combined_Analysis.get()):
+            Multi_Combined(prepared, Multi_Folder[0])
 
 
 #Combined analysis of the angles: linear fit Gamma = D q^2 + Gamma0 of the mean decay rates (2nd order cumulant).

@@ -13,7 +13,8 @@ def integral_con(x):
 
 def msd(a,g,A,alpha,om,gamma,W):
     E = ((np.sum(np.square(np.subtract((np.dot(A,a)),g)))))
-    R = np.sum(np.square(np.subtract(np.add(a[0:len(a)-3],a[2:len(a)-1]),np.multiply(2,a[1:len(a)-2]))))
+    #Second differences a[i] - 2a[i+1] + a[i+2] for every i
+    R = np.sum(np.square(np.subtract(np.add(a[0:len(a)-2],a[2:len(a)]),np.multiply(2,a[1:len(a)-1]))))
     return E+(alpha**2)*R
 
 def DLS_contin(tau,g1,gamma,alpha,W,x0):

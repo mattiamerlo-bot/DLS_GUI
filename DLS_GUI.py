@@ -7,6 +7,7 @@ from tkinter import ttk
 
 #Import Package to allow for the finding of files
 import os
+import re
 
 #Initialize the GUI
 root = Tk()
@@ -272,280 +273,386 @@ def LoadData():
     Plot_G2(tau,g2,'ro',label)
     Update()
 
-#Multi-Angle code Requires a folder with only the textfiles from a multiangle experiment. This requires that the experiment be conducted in the same conditions as listed in teh main GUI
-#Need multiple data sets to ensure that Multiangle code is actually functional and somehow is broken?
+#Read the physical parameters of the main window (SI units: wavelength in m, viscosity in Pa s, temperature in K)
+def Read_Physical_Parameters():
+    global wavelength, refractive, viscosity, temperature, boltzman_con
+    wavelength = float(Entry_wavelength.get()) * 10 ** (-9)
+    refractive = float(Entry_refractive.get())
+    viscosity = float(Entry_viscosity.get())
+    temperature = float(Entry_temperant.get()) + 273.15
+    boltzman_con = 1.38064852 * 10 ** (-23)
+
+#Scattering vector q (1/m) for a scattering angle in degrees
+def Scattering_Vector(angle):
+    return (4 * np.pi * refractive / wavelength) * np.sin(np.deg2rad(angle / 2))
+
+#Hydrodynamic radius (nm) from the decay rate of g1 (1/s): D = Gamma/q^2, R = kT/(6 pi eta D)
+def Radius_From_Gamma(Gamma, q):
+    return boltzman_con * temperature / (6 * np.pi * viscosity * (Gamma / q ** 2)) * 10 ** 9
+
+#Decay rates of g1 (1/s) corresponding to the radii r_dist (nm) at the scattering vector q
+def Gamma_From_Radius(r_dist, q):
+    return boltzman_con * temperature * q ** 2 / (6 * np.pi * viscosity * np.multiply(r_dist, 10 ** (-9)))
+
+#Size range set by the user in the main window (None if it is not set or not valid)
+def User_Size_Range():
+    try:
+        user_min, user_max = float(Entry_min.get()), float(Entry_max.get())
+    except ValueError:
+        return None
+    if (0 < user_min < user_max):
+        return user_min, user_max
+    return None
+
+#Scattering angle written in the file name (e.g. "Run1_26deg.txt", "sample_90.5gradi.txt"), "" if not found
+ANGLE_IN_NAME = re.compile(r'(\d+(?:[.,]\d+)?)\s*(?:deg|gradi|°)', re.IGNORECASE)
+def Angle_From_Name(name):
+    match = ANGLE_IN_NAME.search(name)
+    return match.group(1).replace(',', '.') if match else ""
+
+#Files written by this GUI: never loaded as data
+EXPORT_SUFFIXES = ("_FitData.txt", "_FitParam.txt", "_L_Curve.txt", "_MultiAngle.txt")
+
+#Read the data sets of a file. First column: tau. Two columns: one data set (g2). More columns: one data set per
+#column, each for a different angle. Lines that are not numeric (header) are skipped; when the header has one
+#number for each g2 column (e.g. "tau 30 60 90" or "time 30deg 60deg 90deg") they are used as angles.
+#Returns a list of (name, file path used for the exports, tau, g2, angle text)
+def Read_Data_Sets(path):
+    rows = []
+    header = None
+    with open(path, 'r', errors='replace') as fp:
+        for line in fp:
+            tokens = re.split(r'[\s;]+', line.strip())
+            tokens = [t for t in tokens if t != ""]
+            if (not tokens):
+                continue
+            try:
+                rows.append([float(t) for t in tokens])
+            except ValueError:
+                if (not rows):
+                    header = tokens
+    if (not rows):
+        raise ValueError("no numeric data")
+    n_cols = len(rows[0])
+    if (n_cols < 2 or any(len(r) != n_cols for r in rows)):
+        raise ValueError("the rows must all have the same number of columns (at least 2)")
+    data = np.array(rows)
+    Default_Baseline_Range(data[:, 0])
+    name = os.path.basename(path)
+    if (n_cols == 2):
+        return [(name, path, data[:, 0], data[:, 1], Angle_From_Name(name))]
+    #Angles from the header: one number for each g2 column
+    angles = [""] * (n_cols - 1)
+    if (header is not None):
+        numbers = [re.search(r'\d+(?:[.,]\d+)?', t) for t in header]
+        numbers = [m.group(0).replace(',', '.') for m in numbers if m]
+        if (len(numbers) == n_cols - 1):
+            angles = numbers
+        elif (len(numbers) == n_cols):
+            angles = numbers[1:]
+    root_name, ext = os.path.splitext(path)
+    sets = []
+    for col in range(1, n_cols):
+        sets.append((name + " [col " + str(col + 1) + "]", root_name + "_col" + str(col + 1) + ext,
+                     data[:, 0], data[:, col], angles[col - 1]))
+    return sets
+
+#Multi-Angle analysis. Each data set is analysed on its own (same method and settings of the main window, the
+#scattering angle of each set), then the mean decay rates of all the angles are combined in a Gamma vs q^2 fit
 def MultiAngle():
-
-    #Load Multiple Data Sets
-    #Creates a second window to input the Multiangle Data
-    AngleWindow =  Toplevel(root)
+    AngleWindow = Toplevel(root)
     AngleWindow.title('DLS GUI Multi Angle')
-    AngleWindow.geometry("600x200")
-    #Widgets created for the loaded files (removed when a new folder is loaded)
-    Multi_Widgets = []
-    #FUnction to handle the multiple data files that are needed
+    AngleWindow.geometry("640x320")
+    #One entry per data set: file path used for the exports, raw tau (file units), g2 and the Entry with the angle
+    Multi_Sets = []
+    #File for the results of the combined analysis
+    Multi_Folder = [""]
+
+    #Buttons
+    Frame_Buttons = Frame(AngleWindow)
+    Frame_Buttons.pack(fill='x')
+    Button(Frame_Buttons, text="Load Folder", command=lambda: LoadMulti()).pack(side='left', padx=5, pady=5)
+    Button(Frame_Buttons, text="Load Multi-Column File", command=lambda: LoadMultiFile()).pack(side='left', padx=5, pady=5)
+    Button(Frame_Buttons, text="Run Multi", command=lambda: RunMulti()).pack(side='right', padx=5, pady=5)
+    Label(AngleWindow, text="Files: 1st column tau, then one g2 column per angle. Angles in the file names (e.g. 26deg) "
+          "or in the header of a multi-column file are filled in automatically", fg='gray30', wraplength=620,
+          justify='left').pack(anchor='w', padx=5)
+
+    #Scrollable list of the data sets
+    Frame_List = Frame(AngleWindow)
+    Frame_List.pack(fill='both', expand=True)
+    Canvas_List = Canvas(Frame_List, highlightthickness=0)
+    Scroll_List = Scrollbar(Frame_List, orient='vertical', command=Canvas_List.yview)
+    Canvas_List.configure(yscrollcommand=Scroll_List.set)
+    Scroll_List.pack(side='right', fill='y')
+    Canvas_List.pack(side='left', fill='both', expand=True)
+    Frame_Rows = Frame(Canvas_List)
+    Canvas_List.create_window((0, 0), window=Frame_Rows, anchor='nw')
+    Frame_Rows.bind('<Configure>', lambda e: Canvas_List.configure(scrollregion=Canvas_List.bbox('all')))
+    AngleWindow.bind('<MouseWheel>', lambda e: Canvas_List.yview_scroll(int(-e.delta / 120), 'units'))
+
+    #Load all the data files of a folder (each file can have one or more g2 columns)
     def LoadMulti():
-        global G2_Multi
-        global Tau_Multi
-        global x1
-        global y1
-        global NumFiles
-        global filesMulti
-        global File_Names_Long
-
-        TimeFactor = Time_Factor()
-
-        root.directory = filedialog.askdirectory()
-        path = root.directory
+        path = filedialog.askdirectory(parent=AngleWindow)
         if(not path):
             return
         #Only data files: skip hidden files and the files exported by this GUI
-        export_suffixes = ("_FitData.txt", "_FitParam.txt", "_L_Curve.txt")
-        candidates = sorted(f for f in os.listdir(path)
-                            if os.path.isfile(os.path.join(path, f)) and not f.startswith('.') and not f.endswith(export_suffixes))
+        candidates = sorted(os.path.join(path, f) for f in os.listdir(path)
+                            if os.path.isfile(os.path.join(path, f)) and not f.startswith('.') and not f.endswith(EXPORT_SUFFIXES))
+        Fill_Sets(candidates, os.path.join(path, "Results_MultiAngle.txt"))
 
-        #Remove the widgets of a previous load
-        for widget in Multi_Widgets:
-            widget.destroy()
-        Multi_Widgets.clear()
-        Entry_MultiAngle.clear()
+    #Load a single file with the tau column and one g2 column for each angle
+    def LoadMultiFile():
+        path = filedialog.askopenfilename(parent=AngleWindow, title="Select A File",
+                                          filetypes=(("txt files", "*.txt"), ("all files", "*.*")))
+        if(not path):
+            return
+        Fill_Sets([path], os.path.splitext(path)[0] + "_MultiAngle.txt")
 
-        G2_Multi = dict()
-        Tau_Multi = dict()
-        filesMulti = []
-        File_Names_Long = []
+    def Fill_Sets(files, results_name):
+        #Read everything first: a load that finds nothing does not remove the current data sets
+        sets = []
         skipped = []
-        #Parameters for placement
-        h=20; w =200; x1 = 140 ; y1 = 0;
-        #Loop through the files to gather the G2 and Tau data
-        for name in candidates:
+        for path in files:
             try:
-                file_data = np.loadtxt(os.path.join(path, name), usecols=(0, 1), ndmin=2)
-                Default_Baseline_Range(file_data[:, 0])
-            except Exception:
-                skipped.append(name)
-                continue
-            Num = str(len(filesMulti))
-            filesMulti.append(name)
-            File_Names_Long.append(path+"/"+name)
-            button_data.configure(text=name)
-            Tau_Multi[Num] = file_data[:, 0] * TimeFactor
-            G2_Multi[Num] = file_data[:, 1]
-            Entry_FileNames = Entry(AngleWindow)
-            Entry_FileNames.place(height=h, width=w, x=x1, y=y1)
-            Entry_FileNames.insert(0, name)
-            Entry_FileNames.config(state='readonly')
-
-            #Entry for multiple angles and update the main GUI with plots of the data
-            Entry_Angle = Entry(AngleWindow)
-            Entry_Angle.place(height=h,width=.25*w,x=x1+1.5*w,y=y1)
-            Entry_MultiAngle.append(Entry_Angle)
-            Label_MultiAngle = Label(AngleWindow,text = "Angle ("+u"\N{DEGREE SIGN}"+'):')
-            Label_MultiAngle.place(height = h , width = w*.5,x=x1+w,y=y1)
-            Multi_Widgets.extend([Entry_FileNames, Entry_Angle, Label_MultiAngle])
-            label = 'Data'
-
-            Plot_G2(Tau_Multi[Num], G2_Multi[Num], 'ro', label)
-            y1 = y1 + 20
-        NumFiles = len(filesMulti)
+                sets.extend(Read_Data_Sets(path))
+            except Exception as exc:
+                skipped.append(os.path.basename(path) + " (" + str(exc) + ")")
         if(skipped):
-            messagebox.showwarning("Multi Angle", "These files were skipped because they are not valid data files:\n" + "\n".join(skipped))
-        if(NumFiles == 0):
-            messagebox.showerror("Multi Angle", "No valid data files found in the selected folder.")
+            messagebox.showwarning("Multi Angle", "These files were skipped because they are not valid data files:\n" + "\n".join(skipped), parent=AngleWindow)
+        if(not sets):
+            messagebox.showerror("Multi Angle", "No valid data found.", parent=AngleWindow)
+            return
 
-    #This function is used to get the size distribution from the data. It is an
+        #Remove the rows of a previous load
+        for widget in Frame_Rows.winfo_children():
+            widget.destroy()
+        Multi_Sets.clear()
+        Multi_Folder[0] = results_name
+
+        TimeFactor = Time_Factor()
+        Label(Frame_Rows, text="Data set", anchor='w').grid(row=0, column=0, sticky='w', padx=5)
+        Label(Frame_Rows, text="Angle (" + u"\N{DEGREE SIGN}" + ")").grid(row=0, column=1, padx=5)
+        for name, export_path, tau_raw, g2_raw, angle_text in sets:
+            row = len(Multi_Sets) + 1
+            Entry_FileName = Entry(Frame_Rows, width=45)
+            Entry_FileName.insert(0, name)
+            Entry_FileName.config(state='readonly')
+            Entry_FileName.grid(row=row, column=0, padx=5, pady=1, sticky='w')
+            Entry_Angle = Entry(Frame_Rows, width=10)
+            Entry_Angle.insert(0, angle_text)
+            Entry_Angle.grid(row=row, column=1, padx=5, pady=1)
+            Multi_Sets.append({'file': export_path, 'name': name,
+                               'tau_raw': tau_raw, 'g2': g2_raw, 'angle_entry': Entry_Angle})
+            color = 'C' + str((row - 1) % 10) + 'o'
+            Plot_G2(tau_raw * TimeFactor, g2_raw, color, name)
+
     def RunMulti():
         global tau, g2, error, r_dist, x, Fit_data, Fit_Param, gamma_prob, beta, B
-        global filename,filesMulti,File_Names_Long
-        global results_ready, last_method, data_normal
+        global filename, results_ready, last_method, data_normal
         Check_Method()
-        if('NumFiles' not in globals() or NumFiles == 0 or len(Entry_MultiAngle) != NumFiles):
+        if(not Multi_Sets):
             raise ValueError("Load the data sets first.")
-        for index in range(NumFiles):
-            if(Entry_MultiAngle[index].get().strip() == ""):
-                raise ValueError("Insert the scattering angle of every data set.")
-        results_ready = False
-        #Get the dist type
-        if (select_dist_type.get() == "Logarithmic"):
-            dist = 0
-        else:
-            dist = 1
+        angles = []
+        for data_set in Multi_Sets:
+            text = data_set['angle_entry'].get().strip().replace(',', '.')
+            if(text == ""):
+                raise ValueError("Insert the scattering angle of every data set (" + data_set['name'] + ").")
+            angle = float(text)
+            if(not 0 < angle < 180):
+                raise ValueError("The scattering angle must be between 0 and 180 degrees (" + data_set['name'] + ").")
+            angles.append(angle)
+        Read_Physical_Parameters()
         if (Entry_regularization.get() == ""):
             Entry_regularization.insert(0, '0.5')
-        global wavelength
-        wavelength = float(Entry_wavelength.get()) * 10 ** (-9)
-        # refractive
-        global refractive
-        refractive = float(Entry_refractive.get())
-        # Viscosity
-        global viscosity
-        viscosity = float(Entry_viscosity.get())
-        # Temperant
-        global temperature
-        temperature = float(Entry_temperant.get()) + 273.15
-        # Boltzman Constant
-        global boltzman_con
-        boltzman_con = 1.38064852 * 10 ** (-23)
-        Fit_Multi = dict()
-        #Get the intial guess and rmin and rmax ranges from the first data set
-        if (select_methods.get() in REG_METHODS):
-            # Initial Conditions
-            g2_holder = G2_Multi['0']
-            tau_holder = Tau_Multi['0']
-            Angle  = float(Entry_MultiAngle[0].get())
-            #Baseline set up
-            tau_low, tau_high = Default_Baseline_Range(tau_holder)
-            B = Compute_Baseline(tau_holder, g2_holder, tau_low, tau_high)
+        method = select_methods.get()
+        PlotRange = 100 if select_dist_type.get() == 'Logarithmic' else 10
+        TimeFactor = Time_Factor()
 
-            beta = Default_Beta(g2_holder)
+        #First pass: baseline, beta and normalization (same defaults used when a single file is loaded) and
+        #mean decay rate from the 2nd order cumulant fit (z-average, used for the size range and the Gamma vs q^2 fit)
+        prepared = []
+        for data_set, angle in zip(Multi_Sets, angles):
+            tau_s = data_set['tau_raw'] * TimeFactor
+            g2_s = data_set['g2']
+            tau_low, tau_high = Default_Baseline_Range(tau_s)
+            B_s = Compute_Baseline(tau_s, g2_s, tau_low, tau_high)
+            g2Norm_s, normal_s, beta_s, g1_squared_s = Normalize_Check(tau_s, g2_s, B_s, Default_Beta(g2_s))
+            q_s = Scattering_Vector(angle)
+            Param2, _ = Cumulant_Fit(2, tau_s, g2Norm_s, B_s, beta_s)
+            prepared.append({'set': data_set, 'angle': angle, 'q': q_s, 'tau': tau_s, 'g2': g2_s, 'B': B_s,
+                             'beta': beta_s, 'normal': normal_s, 'g2Norm': g2Norm_s, 'g1_squared': g1_squared_s,
+                             'Gamma': Param2[0], 'r_mean': Radius_From_Gamma(Param2[0], q_s)})
 
-            g2Norm, normal, beta, g1_squared = Normalize_Check(tau_holder, g2_holder, B, beta)
-            n_pts = int(Entry_points.get())
-            Params1, Fit = Cumulant_Fit(4, tau_holder, g2Norm, B, beta)
-            q = (4 * np.pi * refractive / wavelength) * np.sin(np.deg2rad(Angle / 2))
-
-            Diffusive_Coef = Params1[0] / (np.square(q))
-            r_mean = (boltzman_con * temperature) / (6 * np.pi * viscosity * Diffusive_Coef) * 10 ** 9
-
-            if (select_dist_type.get() == 'Logarithmic'):
-                r_min = r_mean / 100
-                r_max = r_mean * 100
-                Plot_prob.set_xscale('log')
-                dist =0
+        #Size range: the one of the main window if set, otherwise automatic. The regularization methods use the same
+        #radius grid for every angle, wide enough for all the data sets
+        user_range = User_Size_Range()
+        if (method in REG_METHODS):
+            if (user_range is not None):
+                r_min, r_max = user_range
             else:
-                r_min = r_mean / 10
-                r_max = r_mean * 10
-                dist =1
-            #Use the size range of the main window when the user set it (the automatic range comes only from the first data set)
-            try:
-                user_min, user_max = float(Entry_min.get()), float(Entry_max.get())
-                if (0 < user_min < user_max):
-                    r_min, r_max = user_min, user_max
-            except ValueError:
-                pass
-            # Initial Guess
-            x0 = Initial_Guess(n_pts)
-            a0 = np.ones(n_pts)
-            a0 = np.divide(a0, np.sum(a0))
-        #Cycle through and get the data
+                r_min = min(p['r_mean'] for p in prepared) / PlotRange
+                r_max = max(p['r_mean'] for p in prepared) * PlotRange
+            n_pts = int(Entry_points.get())
+            if (select_dist_type.get() == 'Logarithmic'):
+                r_grid = np.logspace(np.log10(r_min), np.log10(r_max), n_pts)
+            else:
+                r_grid = np.linspace(r_min, r_max, n_pts)
+
         #Keep the data of the main window: the loop below overwrites the global variables used by the export
         main_tau, main_g2, main_filename = tau, g2, filename
-        method = select_methods.get()
+        main_beta, main_B, main_normal = globals().get('beta'), globals().get('B'), data_normal
         try:
-          for index in range(NumFiles):
-            #Get all the fit data points and plot them on graphs accordingly
+          for index, p in enumerate(prepared):
             color = 'C' + str(index % 10)
-            label = 'Data Set ' + str(index)
-            #Get new q
-            Angle = float(Entry_MultiAngle[index].get())
-            q = (4 * np.pi * refractive / wavelength) * np.sin(np.deg2rad( Angle / 2))
-            #Get new baseline and beta
-            g2_holder = G2_Multi[str(index)]
-            tau_holder = Tau_Multi[str(index)]
-            beta_holder = Default_Beta(g2_holder)
-            B_holder =0
-            length_holder = len(g2_holder)
-            n_base = min(10, length_holder - 1)
-            for i in range(n_base):
-                B_holder = B_holder+g2_holder[length_holder-2-i]
-            B_holder = B_holder/n_base
-
-            # Check if the data is linearized
-            g2Norm_holder, normal, beta_holder,g1_squared = Normalize_Check(tau_holder, g2_holder, B_holder, beta_holder)
-            # Size range used by the regularization methods
-            if method in REG_METHODS:
-                n_pts = int(Entry_points.get())
-                if (select_dist_type.get() == 'Logarithmic'):
-                    r_dist = np.logspace(np.log10(r_min), np.log10(r_max), n_pts)
-                    Plot_prob.set_xscale('log')
-                else:
-                    r_dist = np.linspace(r_min, r_max, n_pts)
-                gamma = np.multiply(np.divide(1, r_dist), (16 * boltzman_con * temperature * np.pi * (refractive ** 2) * ((np.sin(np.deg2rad(Angle / 2))) ** 2) / (6 * viscosity * wavelength * wavelength)) * 10 ** 9)
-            # Use the selected data method
+            label = str(float('%.4g' % p['angle'])) + u"\N{DEGREE SIGN}"
+            tau_s, g2Norm_s, B_s, beta_s = p['tau'], p['g2Norm'], p['B'], p['beta']
+            if (method in REG_METHODS):
+                r_dist = r_grid
+                gamma = Gamma_From_Radius(r_dist, p['q'])
+                #Same initial guess of a single Run: the result does not depend on the order of the files
+                x0 = Initial_Guess(n_pts)
             if (method in CUMULANT_METHODS):
-                Fit_Param, Fit_data = Cumulant_Fit(CUMULANT_METHODS.index(method) + 1, tau_holder, g2Norm_holder, B_holder, beta_holder)
+                Fit_Param, Fit_data = Cumulant_Fit(CUMULANT_METHODS.index(method) + 1, tau_s, g2Norm_s, B_s, beta_s)
             elif (method == 'Contin' or method == "NNLS"):
-                reg_param = float(Entry_regularization.get())
-                if(method == "NNLS"):
-                    reg_param = 0
-                W = np.diag(np.ones(len(g1_squared)))
-                Fit_data, gamma, x = DLS_contin.DLS_contin(tau_holder, g1_squared, gamma, reg_param, W, x0)
-                Fit_data = Fit_data*beta_holder
-                x0 = x
+                W = np.diag(np.ones(len(p['g1_squared'])))
+                if (method == "NNLS"):
+                    Fit_data, gamma, x = DLS_NNLS.DLS_NNLS(tau_s, p['g1_squared'], gamma, 0, W, x0)
+                else:
+                    Fit_data, gamma, x = DLS_contin.DLS_contin(tau_s, p['g1_squared'], gamma, float(Entry_regularization.get()), W, x0)
+                Fit_data = Fit_data * beta_s
                 x = x / np.sum(x)
             elif (method == "REPES"):
-                g1_squared = [0 if i < 0 else i for i in g1_squared]
-                g1 = np.sqrt(g1_squared)
-                reg_param = float(Entry_regularization.get())
-                Tau = np.divide(1, gamma)
-                Fit_data, gamma, x = DLS_REPES.DLS_REPES(tau_holder, g1, Tau, reg_param, a0)
-                Fit_data = np.multiply(np.square(Fit_data), beta_holder)
+                g1 = np.sqrt(np.clip(p['g1_squared'], 0, None))
+                a0 = np.ones(n_pts) / n_pts
+                Fit_data, gamma, x = DLS_REPES.DLS_REPES(tau_s, g1, np.divide(1, gamma), float(Entry_regularization.get()), a0)
+                Fit_data = np.multiply(np.square(Fit_data), beta_s)
             elif (method == "DYNALS"):
-                g1_squared = [0 if i < 0 else i for i in g1_squared]
-                g1 = np.sqrt(g1_squared)
-                Fit_data, gamma, x = DLS_DYNALS.DLS_DYNALS(tau_holder, g1, gamma, x0)
-                Fit_data = beta_holder*(Fit_data**2)
-                x0 = x
+                g1 = np.sqrt(np.clip(p['g1_squared'], 0, None))
+                Fit_data, gamma, x = DLS_DYNALS.DLS_DYNALS(tau_s, g1, gamma, x0)
+                Fit_data = beta_s * (Fit_data ** 2)
 
-            #plotting the data
-            if(method == "Linear Fit"):
+            #Size distribution
+            if (method == "Linear Fit"):
                 #The linear fit gives only the mean decay rate, no size distribution
                 r_dist = np.array([])
                 gamma_prob = np.array([])
                 x = gamma_prob
-            elif(method in ("Quad Fit", "Cubic Fit", "Quartic Fit")):
-                # Get the diffusive coeff and average radius
-                Diffusive_Coef = Fit_Param[0] / (np.square(q))
-                r_mean = (boltzman_con * temperature) / (6 * np.pi * viscosity * Diffusive_Coef) * 10 ** 9
-                r_min = r_mean/100
-                r_max = r_mean*100
-                # Get upper and lower bounds
-                D_min = boltzman_con * temperature / (6 * np.pi * viscosity * r_min)
-                Gamma_min = D_min * (q * q) * (10 ** 9)
-                D_max = boltzman_con * temperature / (6 * np.pi * viscosity * r_max)
-                Gamma_max = D_max * (q * q) * (10 ** 9)
-                # Mean, standard deviation, skewness and kurtosis of the decay-rate distribution
+            elif (method in CUMULANT_METHODS):
+                #Same rule of a single Run: range of the main window if set, otherwise around the mean radius of this set
+                if (user_range is not None):
+                    r_min_s, r_max_s = user_range
+                else:
+                    r_min_s, r_max_s = p['r_mean'] / PlotRange, p['r_mean'] * PlotRange
+                #The largest radius corresponds to the smallest decay rate
+                Gamma_min, Gamma_max = Gamma_From_Radius(np.array([r_max_s, r_min_s]), p['q'])
                 mean, sigma, skew, kurt = Cumulant_Moments(Fit_Param)
                 gamma_dist, gamma_prob = Distrubution(mean, sigma, skew, kurt, Gamma_min, Gamma_max)
-                D_dist = np.divide(gamma_dist, (q ** 2)) * (10 ** -9)
-                r_dist = np.divide(boltzman_con * temperature, np.multiply(6 * np.pi * viscosity, D_dist))
-                Plot_Prob(r_dist, gamma_prob, color, label)
+                r_dist = Radius_From_Gamma(gamma_dist, p['q'])
                 x = gamma_prob
+                Plot_Prob(r_dist, gamma_prob, color, label)
             else:
-                Plot_Prob(r_dist,x,color,label)
+                Plot_Prob(r_dist, x, color, label)
                 gamma_prob = x
-            # Plot the Normal Data Based on the model
 
-            Fit_data = Denormalize(Fit_data, B_holder, normal)
-            Plot_G2(tau_holder, Fit_data, color, label)
-            # Plot the normal error
-            error = Normalized_Error(g2_holder, Fit_data, B_holder, beta_holder, normal)
-            Plot_Error(tau_holder, error, color, label)
+            #Fit and error in the units of the data
+            Fit_data = Denormalize(Fit_data, B_s, p['normal'])
+            Plot_G2(tau_s, Fit_data, color, label)
+            error = Normalized_Error(p['g2'], Fit_data, B_s, beta_s, p['normal'])
+            Plot_Error(tau_s, error, color, label)
 
-            #Exporting the fit data
-            filename  = File_Names_Long[index]
-            tau = tau_holder
-            g2 = g2_holder
-            beta = beta_holder
-            B = B_holder
-            data_normal = normal
+            #Export the fit data of this data set
+            filename = p['set']['file']
+            tau, g2, beta, B, data_normal = tau_s, p['g2'], beta_s, B_s, p['normal']
             last_method = method
             MultiExport()
         finally:
             #Restore the data of the main window. The results of the multi angle analysis are already exported
             tau, g2, filename = main_tau, main_g2, main_filename
+            beta, B, data_normal = main_beta, main_B, main_normal
             results_ready = False
 
-    #Load Data Button
-    Button_MultiLoad =Button(AngleWindow,text = "Load Data Sets",command=LoadMulti)
-    Button_MultiLoad.place(height = 30,width =120,x=10,y=0)
+        Multi_Combined(prepared, Multi_Folder[0])
 
-    #Button Run Multi
-    Button_RunMulti = Button(AngleWindow,text = ' Run Multi', command = RunMulti)
-    Button_RunMulti.place(height= 30, width = 80, x = 500, y=0)
 
-    Entry_MultiAngle = []
-    #Export Button
+#Combined analysis of the angles: linear fit Gamma = D q^2 + Gamma0 of the mean decay rates (2nd order cumulant).
+#For diffusing particles Gamma0 ~ 0 and D gives the hydrodynamic radius. Results shown in a window and saved in the data folder
+def Multi_Combined(prepared, out_name):
+    angles = np.array([p['angle'] for p in prepared])
+    q2 = np.array([p['q'] ** 2 for p in prepared])
+    Gamma = np.array([p['Gamma'] for p in prepared])
+    D_app = Gamma / q2
+    R_app = np.array([p['r_mean'] for p in prepared])
+    n_angles = len(np.unique(angles))
+
+    fit = None
+    if (n_angles >= 2):
+        A = np.column_stack((q2, np.ones(len(q2))))
+        coef, _, _, _ = np.linalg.lstsq(A, Gamma, rcond=None)
+        D, Gamma0 = coef
+        sigma_D = sigma_G0 = float('nan')
+        if (len(q2) > 2):
+            residual = Gamma - A.dot(coef)
+            s2 = np.sum(residual ** 2) / (len(q2) - 2)
+            cov = s2 * np.linalg.inv(A.T.dot(A))
+            sigma_D, sigma_G0 = np.sqrt(np.diag(cov))
+        R_h = boltzman_con * temperature / (6 * np.pi * viscosity * D) * 10 ** 9
+        sigma_R = abs(R_h * sigma_D / D)
+        fit = (D, sigma_D, Gamma0, sigma_G0, R_h, sigma_R)
+
+    def fmt(v):
+        return "{:.4e}".format(v) if np.isfinite(v) else "n/a (at least 3 angles)"
+
+    #Export
+    with open(out_name, 'w') as fp:
+        fp.write("Multi-Angle analysis - Method: " + last_method + " - mean decay rate from the 2nd order cumulant fit\n\n")
+        fp.write("|File|Angle (deg)|q^2 (1/m^2)|Gamma (1/s)|D_app (m^2/s)|R_app (nm)|\n")
+        for index, p in enumerate(prepared):
+            fp.write("|" + p['set']['name'] + "|" + str(p['angle']) + "|" + fmt(q2[index]) + "|" + fmt(Gamma[index]) + "|"
+                     + fmt(D_app[index]) + "|" + fmt(R_app[index]) + "|\n")
+        fp.write("\n")
+        if (fit is None):
+            fp.write("Gamma vs q^2 fit: at least two different angles are needed\n")
+        else:
+            fp.write("Gamma vs q^2 fit: Gamma = D q^2 + Gamma0\n")
+            fp.write("D (m^2/s): " + fmt(fit[0]) + " +/- " + fmt(fit[1]) + "\n")
+            fp.write("Gamma0 (1/s): " + fmt(fit[2]) + " +/- " + fmt(fit[3]) + "\n")
+            fp.write("R_h (nm): " + fmt(fit[4]) + " +/- " + fmt(fit[5]) + "\n")
+
+    #Window with the Gamma vs q^2 plot
+    Top = Toplevel()
+    Top.title("DLS GUI Multi Angle - Gamma vs q²")
+    Top.geometry("620x520")
+    if (fit is None):
+        text = "At least two different angles are needed for the Gamma vs q² fit."
+    else:
+        def pm(v, form):
+            return " ± " + form.format(v) if np.isfinite(v) else ""
+        text = ("D = " + "{:.3e}".format(fit[0]) + pm(fit[1], "{:.2e}") + " m²/s     "
+                + "R_h = " + "{:.4g}".format(fit[4]) + pm(fit[5], "{:.2g}") + " nm\n"
+                + "Γ₀ = " + "{:.3e}".format(fit[2]) + pm(fit[3], "{:.2e}") + " 1/s (≈ 0 for diffusion)"
+                + ("" if np.isfinite(fit[1]) else "\nThe uncertainties need at least 3 angles"))
+    Label(Top, text=text + "\nSaved in: " + out_name, justify='left').pack(anchor='w', padx=5, pady=5)
+    Figure_M = Figure(figsize=(6, 4))
+    ax_M = Figure_M.subplots()
+    q2_um = q2 * 10 ** (-12)
+    ax_M.plot(q2_um, Gamma, 'bo', fillstyle='none', label='Data (2nd order cumulant)')
+    for index in range(len(q2)):
+        ax_M.annotate(str(float('%.4g' % angles[index])) + u"\N{DEGREE SIGN}", (q2_um[index], Gamma[index]),
+                      textcoords='offset points', xytext=(5, 5), fontsize=8)
+    if (fit is not None):
+        q2_line = np.linspace(0, max(q2) * 1.05, 50)
+        ax_M.plot(q2_line * 10 ** (-12), fit[0] * q2_line + fit[2], 'r-', label='Fit Γ = D q² + Γ₀')
+    ax_M.set_xlim(left=0)
+    ax_M.set_ylim(bottom=min(0, np.min(Gamma)))
+    ax_M.set_xlabel("q² (µm⁻²)")
+    ax_M.set_ylabel("Γ (1/s)")
+    ax_M.ticklabel_format(style='sci', axis='y', scilimits=(0, 0))
+    ax_M.legend(loc='upper left', frameon=True)
+    Figure_M.tight_layout()
+    canvas_M = FigureCanvasTkAgg(Figure_M, Top)
+    canvas_M.get_tk_widget().pack(fill='both', expand=True)
+    canvas_M.draw()
 
 
 #Function to close the window for L-curve
@@ -554,205 +661,171 @@ def on_closing():
    root.quit()
 root.protocol("WM_DELETE_WINDOW", on_closing)
 
-#Set up the function for L-curve
+#Smoothness of a size distribution: norm of its second differences. It is the quantity penalized (times alpha^2)
+#by CONTIN and REPES, so it is the solution (semi)norm of the L-curve
+def Smoothness_Norm(x):
+    return float(np.linalg.norm(np.diff(np.asarray(x, dtype=float), n=2)))
+
+#Corner of the L-curve: point of maximum curvature of (log residual norm, log smoothness norm) as a function of
+#log alpha (Hansen). Returns the index of the corner (None if it cannot be found), the curvature and the number of
+#points that are not on the L-curve (not monotone)
+def L_Curve_Corner(alpha, residual, seminorm):
+    alpha = np.asarray(alpha, dtype=float)
+    curvature = np.full(len(alpha), np.nan)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        rho = np.log10(np.asarray(residual, dtype=float))
+        eta = np.log10(np.asarray(seminorm, dtype=float))
+    valid = np.isfinite(rho) & np.isfinite(eta)
+    n_finite = int(np.sum(valid))
+    #Keep only the points of the L-curve itself: a point is discarded when another one has both a smaller (or equal)
+    #residual and a smaller (or equal) smoothness norm (it happens e.g. with REPES at large alpha)
+    for i in np.where(valid)[0]:
+        others = valid.copy()
+        others[i] = False
+        if np.any(others & (rho <= rho[i]) & (eta <= eta[i]) & ((rho < rho[i]) | (eta < eta[i]))):
+            valid[i] = False
+    n_off = n_finite - int(np.sum(valid))
+    if (np.sum(valid) < 4):
+        return None, curvature, n_off
+    t = np.log10(alpha[valid])
+    rho, eta = rho[valid], eta[valid]
+    if (np.ptp(rho) == 0 or np.ptp(eta) == 0):
+        return None, curvature, n_off
+    d_rho, d_eta = np.gradient(rho, t), np.gradient(eta, t)
+    dd_rho, dd_eta = np.gradient(d_rho, t), np.gradient(d_eta, t)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        kappa = (d_rho * dd_eta - dd_rho * d_eta) / (d_rho ** 2 + d_eta ** 2) ** 1.5
+    #The finite differences at the two ends are not reliable. Where the curve hardly moves (alpha too small to change
+    #the solution) the curvature is only numerical noise: those points are excluded
+    speed = np.hypot(d_rho, d_eta)
+    kappa[speed < 0.05 * np.max(speed)] = np.nan
+    kappa[0] = kappa[-1] = np.nan
+    curvature[valid] = kappa
+    #The corner is the point of maximum positive curvature
+    if (not np.any(curvature > 0)):
+        return None, curvature, n_off
+    return int(np.nanargmax(curvature)), curvature, n_off
+
+#L-curve for the CONTIN and REPES methods: the analysis of the main window is repeated for 20 values of alpha
+#(the same initial guess of Run, so each point is the result Run would give with that alpha)
 def LCurve():
-    # Function to close the window for L-curve
-    #def on_closing_Top():
-     #   if messagebox.askokcancel("Quit", "Do you want to quit?"):
-      #      Top.quit()
-    #Warn user of long computation time
+    method = select_methods.get()
+    if (method not in ("Contin", "REPES")):
+        raise ValueError("The L-Curve is available only for the Contin and REPES methods "
+                         "(NNLS has no regularization and DYNALS does not use Alpha): select one of them.")
+    if (len(tau) == 0):
+        raise ValueError("No data loaded. Load a data file first.")
     result = messagebox.askquestion("L-Curve", "The L-Curve will take time, Do you still want to proceed")
-    if (result == 'yes'):
-        global wavelength
-        wavelength = float(Entry_wavelength.get()) * 10 ** (-9)
-        # refractive
-        global refractive
-        refractive = float(Entry_refractive.get())
-        # Viscosity
-        global viscosity
-        viscosity = float(Entry_viscosity.get())
-        # Temperant
-        global temperature
-        temperature = float(Entry_temperant.get()) + 273.15
-        # Scattering
-        global scattering
-        scattering = float(Entry_scattering.get())
-        # Boltzman Constant
-        global boltzman_con
-        boltzman_con = 1.38064852 * 10 ** (-23)
-        global q
-        q = (4 * np.pi * refractive / wavelength) * np.sin(np.deg2rad(scattering / 2))
-        global g2, beta
-        tau_high = float(Entry_high.get())
-        tau_low = float(Entry_low.get())
-        beta = float(Entry_beta.get())
-        # Get baseline from low tau and high tau
-        B = Compute_Baseline(tau, g2, tau_low, tau_high)
+    if (result != 'yes'):
+        return
+    Read_Physical_Parameters()
+    global scattering, q
+    scattering = float(Entry_scattering.get())
+    q = Scattering_Vector(scattering)
+    tau_high = float(Entry_high.get())
+    tau_low = float(Entry_low.get())
+    # Get baseline from low tau and high tau (local values: the results of the last Run are not changed)
+    B_L = Compute_Baseline(tau, g2, tau_low, tau_high)
+    g2Norm, normal, beta_L, g1_squared = Normalize_Check(tau, g2, B_L, float(Entry_beta.get()))
 
-        #Get an average from the Cumulant expansions incase the user did not already specify a size range
-        g2Norm, normal, beta,g1_squared = Normalize_Check(tau, g2, B, beta)
-        Fit_Param, Fit_data = Cumulant_Fit(4, tau, g2Norm, B, beta)
+    #Size range: the one of the main window, or the same automatic range of Run (from the 2nd order cumulant fit)
+    if (User_Size_Range() is None):
+        Fit_Param2, _ = Cumulant_Fit(2, tau, g2Norm, B_L, beta_L)
+        r_mean = Radius_From_Gamma(Fit_Param2[0], q)
+        PlotRange = 10 if select_dist_type.get() == "Linear" else 100
+        Entry_min.delete(0, END)
+        Entry_min.insert(0, str(float('%.3g' % (r_mean / PlotRange))))
+        Entry_max.delete(0, END)
+        Entry_max.insert(0, str(float('%.3g' % (r_mean * PlotRange))))
+    n_pts = int(Entry_points.get())
+    r_min = float(Entry_min.get())
+    r_max = float(Entry_max.get())
+    if (select_dist_type.get() == 'Logarithmic'):
+        r_dist_L = np.logspace(np.log10(r_min), np.log10(r_max), n_pts)
+    else:
+        r_dist_L = np.linspace(r_min, r_max, n_pts)
+    gamma = Gamma_From_Radius(r_dist_L, q)
+    W = np.diag(np.ones(len(g1_squared)))
+    if (method == "REPES"):
+        g1 = np.sqrt(np.clip(g1_squared, 0, None))
+        MethodName = " for REPES"
+    else:
+        MethodName = " for CONTIN"
 
-        # Get the diffusive coeff and average radius
-        Diffusive_Coef = Fit_Param[0] / (np.square(q))
-        r_mean = (boltzman_con * temperature) / (6 * np.pi * viscosity * Diffusive_Coef) * 10 ** 9
-
-        # If there is no value in min or max size to autofill a default value in. min is .01 times smaller and max is 100 times larger
-        # Get the sigma of constant and find sigma of radius
-        if (select_dist_type.get() == "Linear"):
-            PlotRange = 10
+    # Values of alpha and norms
+    #(below ~1e-3 the regularization term is negligible and the solution does not change; above 1e2 the
+    #minimization becomes very slow and the fit is already far from the data)
+    Npoints = 20
+    alpha_dist = np.logspace(-4, 2, Npoints)
+    res_norm = np.ones(Npoints)
+    smooth_norm = np.ones(Npoints)
+    for index in range(Npoints):
+        if (method == "REPES"):
+            a0 = np.ones(n_pts) / n_pts
+            Fit_L, _, x_L = DLS_REPES.DLS_REPES(tau, g1, np.divide(1, gamma), alpha_dist[index], a0)
+            Fit_L = np.square(Fit_L)
         else:
-            PlotRange = 100
-        if (Entry_min.get() == '' or Entry_min.get() == 'N/A'):
-            Entry_min.delete(0, END)
-            r_min = r_mean / PlotRange
-            Entry_min.insert(0, str(float('%.3g' % r_min)))
-        if (Entry_max.get() == '' or Entry_max.get() == 'N/A'):
-            Entry_max.delete(0, END)
-            r_max = r_mean * PlotRange
-            Entry_max.insert(0, str(float('%.3g' % r_max)))
+            Fit_L, _, x_L = DLS_contin.DLS_contin(tau, g1_squared, gamma, alpha_dist[index], W, Initial_Guess(n_pts))
+        x_L = x_L / np.sum(x_L)
+        res_norm[index] = np.linalg.norm(np.multiply(Fit_L, beta_L) - g2Norm)
+        smooth_norm[index] = Smoothness_Norm(x_L)
 
-        #Initialize the size range for the regularization methods (same data used by Run)
-        n_pts = int(Entry_points.get())
-        r_min = float(Entry_min.get())
-        r_max = float(Entry_max.get())
+    index_opt, curvature, n_off = L_Curve_Corner(alpha_dist, res_norm, smooth_norm)
 
-        #Get the initial guess for the first calculation in the L-curve
-        if (select_dist_type.get() == 'Logarithmic'):
-            r_dist = np.logspace(np.log10(r_min), np.log10(r_max), n_pts)
-        else:
-            r_dist = np.linspace(r_min, r_max, n_pts)
-        gamma = np.multiply(np.divide(1, r_dist), (16 * boltzman_con * temperature * np.pi * (refractive ** 2) * (
-                    (np.sin(np.deg2rad(scattering / 2))) ** 2) / (6 * viscosity * wavelength * wavelength)) * 10 ** 9)
-        W = np.diag(np.ones(len(g1_squared)))
+    #Window with the L-curve
+    Top = Toplevel()
+    Top.title("DLS GUI L-Curve" + MethodName)
+    Top.geometry("1000x480")
+    if (index_opt is None):
+        text = "The corner of the L-curve could not be found: choose Alpha from the plots."
+    else:
+        alpha_opt = float('%.3g' % alpha_dist[index_opt])
+        Entry_regularization.delete(0, END)
+        Entry_regularization.insert(0, str(alpha_opt))
+        text = "Optimal Alpha (maximum curvature): " + str(alpha_opt) + "  -  copied in the Alpha field, press Run to use it"
+    if (n_off > 0):
+        text = text + "\nWarning: " + str(n_off) + " points are not on the L-curve (the solution is not monotone in alpha) and were ignored: check the plots"
+    Label(Top, text=text).place(x=0, y=0, width=1000, height=45)
 
-        # set up alpha distrtibution and place holders for dist norm and residual norm
-        Npoints = 20
-        alpha_dist = np.logspace(np.log10(10 ** (-6)), np.log10((10 ** (2))), Npoints)
-        x_square = np.ones(Npoints)
-        res_square = np.ones(Npoints)
+    #L-curve (log-log)
+    Figure_L = Figure(figsize=(5, 4))
+    ax_L = Figure_L.subplots()
+    ax_L.loglog(res_norm, smooth_norm, 'bo-', fillstyle='none', markersize=5)
+    if (index_opt is not None):
+        ax_L.loglog(res_norm[index_opt], smooth_norm[index_opt], 'r*', markersize=12, label='α = ' + str(alpha_opt))
+        ax_L.legend(loc='upper right', frameon=True)
+    ax_L.set_title("L-Curve" + MethodName)
+    ax_L.set_xlabel("Residual Norm")
+    ax_L.set_ylabel("Smoothness Norm (2nd differences)")
+    Figure_L.tight_layout()
+    canvas_L = FigureCanvasTkAgg(Figure_L, Top)
+    canvas_L.get_tk_widget().place(x=0, y=46, width=500, height=430)
+    canvas_L.draw()
 
-        #Set up the initial guesses for the algorthuims
-        #Initial Guess for the CONTIN algorithuim
-        x0 = Initial_Guess(len(gamma))
+    #Norms and curvature vs alpha
+    Figure_Res = Figure(figsize=(5, 4))
+    ax1, ax3 = Figure_Res.subplots(2, 1, sharex=True)
+    ax1.set_xscale('log')
+    ax1.set_yscale('log')
+    ax1.plot(alpha_dist, res_norm, 'ro', fillstyle='none', markersize=4)
+    ax1.set_ylabel('Residual Norm', color='red')
+    ax2 = ax1.twinx()
+    ax2.set_yscale('log')
+    ax2.plot(alpha_dist, smooth_norm, 'bo', fillstyle='none', markersize=4)
+    ax2.set_ylabel('Smoothness Norm', color='blue')
+    ax3.plot(alpha_dist, curvature, 'ko-', fillstyle='none', markersize=4)
+    ax3.set_ylabel('Curvature')
+    ax3.set_xlabel('Regularization Parameter α')
+    if (index_opt is not None):
+        for ax in (ax1, ax3):
+            ax.axvline(alpha_dist[index_opt], color='g', linestyle='--')
+    Figure_Res.tight_layout()
+    canvas_Res = FigureCanvasTkAgg(Figure_Res, Top)
+    canvas_Res.get_tk_widget().place(x=500, y=46, width=500, height=430)
+    canvas_Res.draw()
 
-        #Initial Guess for the REPES algorthuim
-        if (select_methods.get() == "REPES"):
-            Tau = np.divide(1, gamma)
-            a0 = np.ones(len(Tau))
-            a0 = np.divide(a0, np.sum(a0))
-            g1_squared = [0 if i < 0 else i for i in g1_squared]
-            g1 = np.sqrt(g1_squared)
-
-        #For loop to run through the alpha parameters and get the values of the dist and norm sizes
-        for index in range(len(x_square)):
-            #L-Curve code if REPES method is selected
-            if (select_methods.get() == "REPES"):
-                Fit_data, gamma, x = DLS_REPES.DLS_REPES(tau, g1, Tau, alpha_dist[index], a0)
-                MethodName = " for REPES"
-                Fit_data = np.square(Fit_data)
-            #L-Curve code if CONTIN is selected
-            else:
-                Fit_data, gamma, x = DLS_contin.DLS_contin(tau, g1_squared, gamma, alpha_dist[index], W, x0)
-                MethodName = " for CONTIN"
-           #Ensure that the solution for the previos problem becomes the starting point for the next itteration. x is always the distribution solution
-            a0 = x
-            x0 = x
-            x = x / np.sum(x)
-
-            Fit_data = np.multiply(Fit_data, beta)
-            Error = np.subtract(Fit_data, g2Norm)
-            Error = np.square(Error)
-            res_square[index] = np.sqrt(np.sum(Error))
-            x_square[index] = np.sqrt((np.sum(np.square(x))))
-
-        # Solving for two different Optimums. The CONTIN algorthuim peferes wide distributions and as such that is the trade-off with increasing alpha (i.e. Wide Dist. Smalller Error or Smaller Error and wider Dist).
-        # The REPES algorithum wants to eliminate error all together and as such requires the opposite trend (i.e. when to stop getting rid of the noise of the data)
-        if (select_methods.get() == "REPES"):
-            x_int = min(res_square)
-            y_int = min(x_square)
-        # If the algorthuim is CONTIN
-        else:
-            x_int = min(res_square)
-            y_int = min(x_square)
-
-
-        # Find the Interval of Interest. Must Ensure that it is within the point range that has a differing point (i.e not the extremes)
-        #Need to rescale the erors using logs and the [-10,10] scale
-        #Change the scale to log scale to a [-10 , 10] scale
-        x_square_log       = np.log10(np.copy(x_square))
-        res_square_log     = np.log10(np.copy(res_square))
-        x_square_log_new   = np.copy(x_square)
-        res_square_log_new = np.copy(res_square)
-        for index in range(len(x_square)):
-            res_square_log_new[index] = ((10+10)/(max(res_square_log)-min(res_square_log)))*(res_square_log[index] - (10*min(res_square_log) - (-10)*max(res_square_log))/((10+10)))
-            x_square_log_new[index]   = ((10+10)/(max(x_square_log)-min(x_square_log)))*(x_square_log[index] - (10*min(x_square_log) - (-10)*max(x_square_log))/((10+10)))
-        lowest_dist = 10**8
-        #Set up the intercept if its REPES
-        if(select_methods.get() == "REPES"):
-            x_int_log_new   = 0#min(x_square_log_new)
-            res_int_log_new = 0#max(res_square_log_new)
-        #Set yp the interscept if its CONTIN
-        else:
-            x_int_log_new   = 0#min(x_square_log_new)
-            res_int_log_new = 0#min(res_square_log_new)
-
-        #Find the closest point to the intercept
-        for index in range(len(x_square)):
-            dist = np.sqrt(np.square((x_square_log_new[index] - x_int_log_new) / np.max(x_square_log_new)) + np.square(
-                (res_square_log_new[index] - res_int_log_new) / np.max(res_square_log_new)))
-            if (dist < lowest_dist):
-                lowest_dist = dist
-                index_opt = index
-        #Create a new window that will pop up with L-curve information
-        Top = Toplevel()
-        #Top.protocol("WM_DELETE_WINDOW", on_closing_Top)
-        Top.title("DLS GUI L-Curve" + MethodName)
-        Top.geometry("1000x450")#(x,y)
-        # Display optimal value
-        Label_opt = Label(Top, text='Optimal Value is: ' + str(float('%.2g' % alpha_dist[index_opt])))
-        Label_opt.place(x=400,y=0,width=210,height=45)#place(height=20,width=200, x=200, y=600)
-
-        #Plot the L-curve
-        Figure_L, ax_L = plt.subplots(figsize=(5, 4))
-        ax_L.ticklabel_format(style='sci', axis='y',scilimits = (0,0))
-        ax_L.ticklabel_format(style='sci', axis='x',scilimits = (0,0))
-        ax_L.plot(res_square, x_square, 'bo', fillstyle='none')
-        ax_L.plot(res_square[index_opt], x_square[index_opt], 'r*')
-        ax_L.axhline(y_int)
-        ax_L.axvline(x_int)
-        ax_L.plot(x_int, y_int, 'k*')
-        ax_L.set_title("L-Curve" + MethodName)
-        ax_L.set_xlabel("Residual Norm")
-        ax_L.set_ylabel("Dist. Norm")
-        Figure_L.tight_layout()
-        canvas_L = FigureCanvasTkAgg(Figure_L, Top)
-        canvas_L.get_tk_widget().place(x=0,y=46,width=500,height=400)#place(height=600, width=500, x=10, y=0)
-
-        # Plot the residuals/dist vs  alpha
-        Figure_Res, ax1 = plt.subplots(figsize=(5, 4))
-        #Plot the Residual Norm
-        ax1.ticklabel_format(style='sci', axis='y',scilimits = (0,0))
-        ax1.set_xscale('log')
-        ax1.plot(alpha_dist, x_square, 'bo', fillstyle='none')
-        ax1.plot(alpha_dist[index_opt], x_square[index_opt], 'b*')
-        ax1.set_title('Residuals')
-        ax1.set_xlabel('Reguralization Parameter')
-        ax1.set_ylabel('Dist. Residual', color='blue')
-        ax2 = ax1.twinx()
-
-        #Plot the distribution norm
-        ax2.ticklabel_format(style='sci', axis='y',scilimits = (0,0))
-        ax2.plot(alpha_dist, res_square, 'ro', fillstyle='none')
-        ax2.plot(alpha_dist[index_opt], res_square[index_opt], 'r*')
-        ax2.set_ylabel('Norm Residual', color='red')
-        Figure_Res.tight_layout()
-        canvas_Res = FigureCanvasTkAgg(Figure_Res, Top)
-        canvas_Res.get_tk_widget().place(x=500,y=46,width=500,height = 400)
-
-        # Export the LCurve data to a txt file
-        # Set up to export the L-Curve values
-        Export_L_Curve(alpha_dist, res_square, x_square)
+    # Export the L-curve values
+    Export_L_Curve(alpha_dist, res_norm, smooth_norm, curvature, index_opt)
 
 #When asked to run the system will save all the input data as a global variable
 
@@ -1244,17 +1317,17 @@ def Output_Name(suffix):
     root_name, ext = os.path.splitext(filename)
     return root_name + suffix
 
-#Export rhe Datqa Generated From the L-curve. This is done automatically
-def Export_L_Curve(RegPar,Resid,DistNorm):
-    #Print the values gathered from the L-curve algorithuim
+#Export the data of the L-curve (done automatically)
+def Export_L_Curve(RegPar, Resid, SmoothNorm, Curvature, index_opt):
+    def cell(v):
+        text = str(float('%.4g' % v)) if np.isfinite(v) else "N/A"
+        return text + " " * max(1, 11 - len(text))
     with open(Output_Name("_L_Curve.txt"), 'w') as fp:
-        fp.write("|Reg. Param |Residual |Dist. Norm|\n\n")
+        if (index_opt is not None):
+            fp.write("Optimal Alpha (maximum curvature): " + str(float('%.3g' % RegPar[index_opt])) + "\n\n")
+        fp.write("|Reg. Param |Residual   |Smoothness |Curvature  |\n\n")
         for index in range(len(RegPar)):
-            fp.write("|" + str(float('%.4g' % RegPar[index])) + " " * (
-                10 - len(str(float('%.4g' % RegPar[index])))) + "|" + str(
-            float('%.4g' % Resid[index])) + " " * (
-                10 - len(str(float('%.4g' % Resid[index])))) + "|" + str(
-            float('%.4g' % DistNorm[index])) + " " * (10 - len(str(float('%.4g' % DistNorm[index])))) + "|\n")
+            fp.write("|" + "|".join(cell(v) for v in (RegPar[index], Resid[index], SmoothNorm[index], Curvature[index])) + "|\n")
     return
 
 #Write the fit data, error, R-dist, Prob and Tau of the last analysis
@@ -1268,7 +1341,9 @@ def Write_FitData():
 
     #Three cases equal length, tau larger and R-size larger
     with open(Output_Name("_FitData.txt"), 'w') as fp:
-        fp.write("|Method: "+ last_method+"|Alpha: "+ str(Entry_regularization.get())+"|"+"|Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+"|"+"\n\n")
+        #Alpha used by the method (NNLS: no regularization, the other methods do not use it)
+        alpha_text = str(Entry_regularization.get()) if last_method in ("Contin", "REPES") else ("0" if last_method == "NNLS" else "N/A")
+        fp.write("|Method: "+ last_method+"|Alpha: "+ alpha_text+"|"+"|Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+"|"+"\n\n")
         fp.write("|Tau      |G2 Fit      |Error     |R-Size   |Prob \n\n")
 
         for index in range(largest):

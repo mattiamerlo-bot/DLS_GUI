@@ -58,6 +58,8 @@ guide_lines = []
 #True only after Run() completed successfully, used by the export functions
 results_ready = False
 last_method = ""
+#Normalization of the last analysis (see Normalize_Check)
+data_normal = 0
 
 #Show every error raised inside a GUI callback in a message box (the GUI is often launched with pythonw, without console)
 import traceback
@@ -124,25 +126,56 @@ def Cumulant_Fit(order, tauLC, g2NormLC, B, beta):
         Fit_Param, Fit_data = DLS_quartic_fit.DLS_quartic_fit(tauLC, g2NormLC, B, beta, [Fit_Param[0], Fit_Param[1], Fit_Param[2], 0.3 * Gamma])
     return Fit_Param, Fit_data
 
-#Function that checks if it is normalized and if it is not it normalizes the data
-#If normalized = 1 If not normalized = 0
-def Normalize_Check(tauLC,g2LC,B,beta):
-    #Considered normalize if the baseline is less than 0.1
-    if (select_dtype.get() == "g1\u00b2"):
+#Data types. "g2": G2 data with a baseline different from zero (raw counts or normalized g2 = 1 + beta*g1^2).
+#"g2-1" and "g1\u00b2": data already normalized with the baseline at zero (g2-1 = beta*g1^2, or g1^2)
+DTYPE_G2 = "g2"
+DTYPE_G2M1 = "g2-1"
+DTYPE_G1SQ = "g1\u00b2"
 
-        #Double Check to Ensure System is normalized with baseline at zero
+#Normalize the data so that g2Norm = beta*g1^2 with the baseline at zero.
+#Normalized = 0: the data had a baseline B != 0 and were divided by it (fit back to data units: Fit*B + B)
+#Normalized = 1: the data already had the baseline at zero, only the offset B is removed (fit back to data units: Fit + B)
+def Normalize_Check(tauLC,g2LC,B,beta):
+    g2LC = np.asarray(g2LC, dtype=float)
+    if (select_dtype.get() in (DTYPE_G2M1, DTYPE_G1SQ)):
+        #Baseline at zero: just remove the residual offset of the baseline
+        g2Norm = np.subtract(g2LC, B)
+        beta = beta - B
+        Normalized = 1
+    else:
+        #G2 data: C(tau) = G2(tau)/B - 1 (valid both for raw counts and for g2 normalized to 1)
+        if (abs(B) < 0.1):
+            raise ValueError("The baseline of the data is about zero: the data seem to be g2-1 or g1\u00b2. Select the matching Data Type.")
         g2Norm = np.subtract(np.divide(g2LC,B),1)
         beta = beta/B-1
-        g1_squared = np.divide(g2Norm, beta)
         Normalized = 0
-
-    #If the data is gw use: C(tau) = (G2(tau)-1-B)/B to normalize the data and account for (g2-1)/beta
-    else:
-        g2Norm = np.subtract(np.divide(np.subtract(g2LC,1),B),1)
-        beta = beta/B-1
-        g1_squared = np.divide(g2Norm, beta)
-        Normalized = 0
+    if (beta <= 0):
+        raise ValueError("Beta must be larger than the baseline: check the Choose Beta value.")
+    g1_squared = np.divide(g2Norm, beta)
     return g2Norm , Normalized,beta,g1_squared
+
+#Bring the fit (normalized, baseline at zero) back to the units of the data
+def Denormalize(Fit_data, B, normal):
+    if (normal == 0):
+        return np.add(np.multiply(Fit_data, B), B)
+    return np.add(Fit_data, B)
+
+#Value of beta in the units of the data
+def Beta_Data_Units(beta, B, normal):
+    return B*beta+B if normal == 0 else beta+B
+
+#Normalized error of the fit. For G2 data it is relative to the data, for data with the baseline at zero
+#(where the data go to zero) it is relative to the amplitude beta
+def Normalized_Error(data, Fit_data, B, beta, normal):
+    residual = np.subtract(data, Fit_data)
+    if (normal == 0):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.divide(residual, data)
+    return np.divide(residual, beta)
+
+#Default beta: mean of the first two points (the user can change it in Choose Beta)
+def Default_Beta(g2LC):
+    return float(0.5*(g2LC[0]+g2LC[1]))
 
 #Gram-Charlier expansion of the normal distribution with given mean, variance, skewness and excess kurtosis
 #(same formula as statsmodels.sandbox.distributions.extras.pdf_mvsk, implemented here to avoid the statsmodels/pandas dependency)
@@ -230,7 +263,7 @@ def LoadData():
     tau_low, tau_high = Default_Baseline_Range(tau)
     Entry_low.insert(0,str(float('%.3g' %tau_low)))
     Entry_high.insert(0,str(float('%.3g' %tau_high)))
-    beta = 0.5*(g2[0]+g2[1])
+    beta = Default_Beta(g2)
     Entry_beta.insert(0,str("{:.3e}".format(beta)))
     #With the imported data input the data into G2 graph using red open circles
     label = 'Data'
@@ -326,7 +359,7 @@ def MultiAngle():
     def RunMulti():
         global tau, g2, error, r_dist, x, Fit_data, Fit_Param, gamma_prob, beta, B
         global filename,filesMulti,File_Names_Long
-        global results_ready, last_method
+        global results_ready, last_method, data_normal
         Check_Method()
         if('NumFiles' not in globals() or NumFiles == 0 or len(Entry_MultiAngle) != NumFiles):
             raise ValueError("Load the data sets first.")
@@ -366,7 +399,7 @@ def MultiAngle():
             tau_low, tau_high = Default_Baseline_Range(tau_holder)
             B = Compute_Baseline(tau_holder, g2_holder, tau_low, tau_high)
 
-            beta = (g2_holder[0] + g2_holder[1])/2
+            beta = Default_Beta(g2_holder)
 
             g2Norm, normal, beta, g1_squared = Normalize_Check(tau_holder, g2_holder, B, beta)
             n_pts = int(Entry_points.get())
@@ -385,6 +418,13 @@ def MultiAngle():
                 r_min = r_mean / 10
                 r_max = r_mean * 10
                 dist =1
+            #Use the size range of the main window when the user set it (the automatic range comes only from the first data set)
+            try:
+                user_min, user_max = float(Entry_min.get()), float(Entry_max.get())
+                if (0 < user_min < user_max):
+                    r_min, r_max = user_min, user_max
+            except ValueError:
+                pass
             # Initial Guess
             x0 = Initial_Guess(n_pts)
             a0 = np.ones(n_pts)
@@ -404,7 +444,7 @@ def MultiAngle():
             #Get new baseline and beta
             g2_holder = G2_Multi[str(index)]
             tau_holder = Tau_Multi[str(index)]
-            beta_holder = (g2_holder[0]+g2_holder[1])/2
+            beta_holder = Default_Beta(g2_holder)
             B_holder =0
             length_holder = len(g2_holder)
             n_base = min(10, length_holder - 1)
@@ -478,20 +518,19 @@ def MultiAngle():
                 gamma_prob = x
             # Plot the Normal Data Based on the model
 
-            if (normal == 0):
-                Fit_data = np.add(np.multiply(Fit_data, B_holder), B_holder)
+            Fit_data = Denormalize(Fit_data, B_holder, normal)
             Plot_G2(tau_holder, Fit_data, color, label)
             # Plot the normal error
-            error = np.subtract(g2_holder, Fit_data)
-            Plot_Error(tau_holder, np.divide(error, g2_holder), color, label)
+            error = Normalized_Error(g2_holder, Fit_data, B_holder, beta_holder, normal)
+            Plot_Error(tau_holder, error, color, label)
 
             #Exporting the fit data
             filename  = File_Names_Long[index]
             tau = tau_holder
             g2 = g2_holder
-            error = np.divide(error, g2_holder)
             beta = beta_holder
             B = B_holder
+            data_normal = normal
             last_method = method
             MultiExport()
         finally:
@@ -729,7 +768,7 @@ def Run():
     global x,gamma_prob
     global Fit_data, Fit_Param
     global B
-    global results_ready, last_method
+    global results_ready, last_method, data_normal
 
     Check_Method()
     results_ready = False
@@ -926,15 +965,14 @@ def Run():
         Plot_Prob(r_dist, x, color,label)
 
     #Plot the Normal Data Based on the model.
-    #Unnormalize the data if it is normalized
-    if(normal==0):
-        Fit_data = np.add(np.multiply(Fit_data,B),B)
+    #Bring the fit back to the units of the data
+    Fit_data = Denormalize(Fit_data, B, normal)
+    data_normal = normal
     #Plot the fit onto the data
     Plot_G2(tau,Fit_data,color,label)
 
    #Plot the normal error
-    error = np.subtract(g2,Fit_data)
-    error = np.divide(error, g2)
+    error = Normalized_Error(g2, Fit_data, B, beta, normal)
     Plot_Error(tau,error,color,label)
     last_method = select_methods.get()
     results_ready = True
@@ -1154,20 +1192,35 @@ def Plot_G2(xdata,ydata,color,labels):
     Plot_g2.set_xlim([minX , maxX])
 
     #Set up the rescaling of the y-axis
+    #(margin proportional to the data range: works also for data with the baseline at zero or negative values)
     if(len(g2) != 0):
-        minY  = min(g2)*0.996
-        maxY  = max(g2)*1.004
+        span = max(g2) - min(g2)
+        if (span <= 0):
+            span = abs(max(g2)) if max(g2) != 0 else 1
+        minY  = min(g2) - 0.02*span
+        maxY  = max(g2) + 0.02*span
         Plot_g2.set_ylim([minY , maxY])
 
     canvas_g2.draw_idle()
 
 #Plot the error of the data fits. Limit code could be simplified but still works well
+#Round a limit of the error axis to one significant digit (0 and non finite values are left unchanged)
+def Round_Limit(value):
+    if (not np.isfinite(value) or value == 0):
+        return value
+    return round(value, 0 - int(np.ceil(np.log10(abs(value)) - 1)))
+
 def Plot_Error(xdata,ydata,color,labels):
-    miny = round((min(ydata)*1.25),0 - int(np.ceil(np.log10(abs((min(ydata)*1.25)))-1)))
-    maxy = round((max(ydata)*1.25),0 - int(np.ceil(np.log10(abs((max(ydata)*1.25)))-1)))
+    ydata = np.asarray(ydata, dtype=float)
     Plot_error.plot(xdata, ydata,color,label = labels,linestyle = 'none',marker = 'o' ,fillstyle = 'none')
     Plot_error.legend(loc = 'upper right',frameon=True)
-    Plot_error.set_ylim([1.25*miny,1.25*maxy])
+    #Axis limits only from the finite values (a data point equal to 0 gives an infinite relative error)
+    finite = ydata[np.isfinite(ydata)]
+    if (len(finite) > 0):
+        miny = Round_Limit(min(finite)*1.25)
+        maxy = Round_Limit(max(finite)*1.25)
+        if (miny < maxy):
+            Plot_error.set_ylim([1.25*miny,1.25*maxy])
     Plot_error.ticklabel_format(style='sci', axis='y', scilimits=(0, 0))
     Plot_error.tick_params(axis='y', labelsize=9)
     canvas_Error.draw_idle()
@@ -1217,7 +1270,7 @@ def Write_FitData():
 
     #Three cases equal length, tau larger and R-size larger
     with open(Output_Name("_FitData.txt"), 'w') as fp:
-        fp.write("|Method: "+ last_method+"|Alpha: "+ str(Entry_regularization.get())+"|"+"|Beta: "+ str("{:.5e}".format(B*beta+B))+"|"+"\n\n")
+        fp.write("|Method: "+ last_method+"|Alpha: "+ str(Entry_regularization.get())+"|"+"|Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+"|"+"\n\n")
         fp.write("|Tau      |G2 Fit      |Error     |R-Size   |Prob \n\n")
 
         for index in range(largest):
@@ -1337,18 +1390,20 @@ Drop_time_type.place(height=30,width=35 , x=375, y=30)
 
 
 #Set up for the user to select the data type if it s g1 or g2
+#g2: baseline different from zero (raw G2 or g2 = 1 + beta*g1^2); g2-1 and g1\u00b2: baseline at zero
 dTypes = [
-    "g1\u00b2",
-    "g2"
+    DTYPE_G1SQ,
+    DTYPE_G2M1,
+    DTYPE_G2
 ]
 #Hold the value that the user selects
 select_dtype = StringVar()
-select_dtype.set("g2")
+select_dtype.set(DTYPE_G2)
 
 #Create the drop down menu and label
 Drop_dtype = OptionMenu(root,select_dtype,*dTypes)
 Drop_dtype.config(width=20)
-Drop_dtype.place(height=25,width=50, x= 425 , y=3)
+Drop_dtype.place(height=25,width=60, x= 425 , y=3)
 Dtype_label = Label(root,text = "Data Type:")
 Dtype_label.place(height=25,width=65, x= 355, y=0)
 

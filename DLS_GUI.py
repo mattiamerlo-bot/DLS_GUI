@@ -23,6 +23,7 @@ from matplotlib.ticker import NullFormatter, LogLocator, MaxNLocator, FuncFormat
 matplotlib.use("TkAgg")
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,NavigationToolbar2Tk)
+from matplotlib.backend_tools import Cursors
 
 
 #Import numpy and math to help with the math
@@ -61,6 +62,21 @@ results_ready = False
 last_method = ""
 #Normalization of the last analysis (see Normalize_Check)
 data_normal = 0
+#Results of the analyses shown in the plots (one per Run, emptied by Clear), used by Export Fit Parameters
+fit_runs = []
+
+#Name proposed when a plot is saved as an image: data file name plus the name of the plot
+def Image_Name(name):
+    base = os.path.splitext(os.path.basename(filename))[0] if filename else 'DLS'
+    return (base + '_' + name + '.png').replace(' ', '_')
+
+#Matplotlib toolbar of a plot: reset view, back/forward, pan, zoom, subplot spacing, save as image (png, pdf, svg, ...)
+#The toolbar is not packed: the caller places it under the plot
+def Add_Toolbar(canvas, window, name):
+    toolbar = NavigationToolbar2Tk(canvas, window, pack_toolbar=False)
+    canvas.get_default_filename = lambda: Image_Name(name)
+    toolbar.update()
+    return toolbar
 
 #Show every error raised inside a GUI callback in a message box (the GUI is often launched with pythonw, without console)
 import traceback
@@ -249,6 +265,9 @@ def LoadData():
         Entry_beta.delete(0,'end')
         Entry_high.delete(0,'end')
     results_ready = False
+    fit_runs.clear()
+    #The images of the plots are saved by default in the folder of the data file
+    matplotlib.rcParams['savefig.directory'] = os.path.dirname(filename)
     for line in list(Plot_g2.lines):
         line.remove()
     guide_lines.clear()
@@ -705,6 +724,7 @@ def Multi_Combined(prepared, out_name):
     ax_M.legend(loc='upper left', frameon=True)
     Figure_M.tight_layout()
     canvas_M = FigureCanvasTkAgg(Figure_M, Top)
+    Add_Toolbar(canvas_M, Top, 'Gamma_vs_q2').pack(side=BOTTOM, fill='x')
     canvas_M.get_tk_widget().pack(fill='both', expand=True)
     canvas_M.draw()
 
@@ -829,7 +849,7 @@ def LCurve():
     #Window with the L-curve
     Top = Toplevel()
     Top.title("DLS GUI L-Curve" + MethodName)
-    Top.geometry("1000x480")
+    Top.geometry("1000x515")
     if (index_opt is None):
         text = "The corner of the L-curve could not be found: choose Alpha from the plots."
     else:
@@ -854,6 +874,7 @@ def LCurve():
     Figure_L.tight_layout()
     canvas_L = FigureCanvasTkAgg(Figure_L, Top)
     canvas_L.get_tk_widget().place(x=0, y=46, width=500, height=430)
+    Add_Toolbar(canvas_L, Top, 'L_Curve').place(x=0, y=477, width=500, height=36)
     canvas_L.draw()
 
     #Norms and curvature vs alpha
@@ -876,6 +897,7 @@ def LCurve():
     Figure_Res.tight_layout()
     canvas_Res = FigureCanvasTkAgg(Figure_Res, Top)
     canvas_Res.get_tk_widget().place(x=500, y=46, width=500, height=430)
+    Add_Toolbar(canvas_Res, Top, 'L_Curve_Norms').place(x=500, y=477, width=500, height=36)
     canvas_Res.draw()
 
     # Export the L-curve values
@@ -1101,6 +1123,13 @@ def Run():
     Plot_Error(tau,error,color,label)
     last_method = select_methods.get()
     results_ready = True
+    #Keep the parameters of this analysis, so that Export Fit Parameters can export any of the fits shown in the plots
+    run_label = str(len(fit_runs) + 1) + ". " + last_method
+    if (last_method in ("Contin", "REPES")):
+        run_label = run_label + ", Alpha " + Entry_regularization.get()
+    if (last_method in REG_METHODS):
+        run_label = run_label + ", " + Entry_min.get() + " - " + Entry_max.get() + " nm (parameters of the Quad Fit)"
+    fit_runs.append({'label': run_label, 'method': last_method, 'Fit_Param': np.array(Fit_Param, dtype=float)})
 
 #This function fills in the Min and Max size Entries if a regularization method is selected from the drop down menu
 def Drop_Fun(Input):
@@ -1169,6 +1198,7 @@ def Drop_Fun(Input):
 def Clear():
     global results_ready
     results_ready = False
+    fit_runs.clear()
     #Clear the Min and Max Peaks etc.
     Entry_min.delete(0,'end')
     Entry_max.delete(0,'end')
@@ -1196,6 +1226,8 @@ def Clear():
     canvas_Error.draw_idle()
     canvas_prob.draw_idle()
     canvas_g2.draw_idle()
+    for toolbar in (toolbar_Error, toolbar_prob, toolbar_g2):
+        toolbar.update()
 
 #For the rounding up the linear plot area
 def round_up(n, decimals=0):
@@ -1260,6 +1292,8 @@ def Plot_Prob(xdata,ydata,color,labels):
     Plot_prob.xaxis.set_minor_formatter(NullFormatter())
     Plot_prob.yaxis.set_minor_formatter(NullFormatter())
     canvas_prob.draw_idle()
+    #The new limits become the "home" view of the toolbar
+    toolbar_prob.update()
 
 #Plot the data or data firs
 def Plot_G2(xdata,ydata,color,labels):
@@ -1285,6 +1319,7 @@ def Plot_G2(xdata,ydata,color,labels):
         Plot_g2.set_ylim([minY , maxY])
 
     canvas_g2.draw_idle()
+    toolbar_g2.update()
 
 #Plot the error of the data fits. Limit code could be simplified but still works well
 #Round a limit of the error axis to one significant digit (0 and non finite values are left unchanged)
@@ -1307,6 +1342,7 @@ def Plot_Error(xdata,ydata,color,labels):
     Plot_error.ticklabel_format(style='sci', axis='y', scilimits=(0, 0))
     Plot_error.tick_params(axis='y', labelsize=9)
     canvas_Error.draw_idle()
+    toolbar_Error.update()
 
 #Button to update the beta and the  baseline range lines when the user changes the values
 def Update():
@@ -1390,32 +1426,70 @@ def Export():
     return
 
 #Export the parameters for the cumulant expansion, will spit out the parameters used for the generation of min and max size if a regularization method is selceted
+#If the plots show more than one fit, the user chooses which one to export
 def ExportParams():
-    if(not results_ready):
+    if(not results_ready or len(fit_runs) == 0):
         raise ValueError("No results to export: press Run first.")
+    if (len(fit_runs) == 1):
+        Write_Fit_Params(fit_runs[0])
+        return
+
+    ChooseTop = Toplevel(root)
+    ChooseTop.title("Export Fit Parameters")
+    ChooseTop.transient(root)
+    Label(ChooseTop, text="Choose the fit to export:", anchor='w').pack(fill='x', padx=10, pady=(10, 2))
+    List_runs = Listbox(ChooseTop, width=75, height=min(len(fit_runs), 10), exportselection=False)
+    for run in fit_runs:
+        List_runs.insert(END, run['label'])
+    List_runs.selection_set(END)
+    List_runs.see(END)
+    List_runs.pack(fill='both', expand=True, padx=10)
+
+    def Confirm(event=None):
+        chosen = List_runs.curselection()
+        if (len(chosen) == 0):
+            return
+        run = fit_runs[chosen[0]]
+        ChooseTop.destroy()
+        Write_Fit_Params(run)
+
+    Frame_choose = Frame(ChooseTop)
+    Frame_choose.pack(pady=10)
+    Button(Frame_choose, text="Export", width=10, command=Confirm).pack(side=LEFT, padx=5)
+    Button(Frame_choose, text="Cancel", width=10, command=ChooseTop.destroy).pack(side=LEFT, padx=5)
+    List_runs.bind('<Double-Button-1>', Confirm)
+    ChooseTop.bind('<Return>', Confirm)
+    ChooseTop.bind('<Escape>', lambda event: ChooseTop.destroy())
+    ChooseTop.grab_set()
+    List_runs.focus_set()
+    return
+
+#Write the cumulant parameters of one analysis in <file>_FitParam_<method>.txt and show them in a window
+def Write_Fit_Params(run):
     #Mean decay rate (1/s), standard deviation (1/s), skewness and excess kurtosis of the decay-rate distribution
-    mean, sigma, skew, kurt = Cumulant_Moments(Fit_Param)
+    mean, sigma, skew, kurt = Cumulant_Moments(run['Fit_Param'])
     values = [mean, sigma, skew, kurt]
     def fmt(v, width):
         text = str(float('%.3g' % v))
         return text + " " * max(1, width - len(text))
 
-    with open(Output_Name("_FitParam.txt"), 'w') as fp:
+    out_name = Output_Name("_FitParam_" + run['method'].replace(' ', '_') + ".txt")
+    with open(out_name, 'w') as fp:
         fp.write('Fit Parameters for Gamma Distribution \n')
+        fp.write('Fit: ' + run['label'].split('. ', 1)[1] + '\n')
         #Columns separated by spaces (fixed width)
         fp.write(" " + "".join(h.ljust(13) for h in ("Mean_(1/s)", "Standard_Dev", "Skew", "Excess_Kurt")).rstrip() + "\n\n")
         fp.write(" " + "".join(fmt(v, 13) for v in values).rstrip() + "\n")
 
-    ParamPop = 'Fit Parameters for Gamma Distribution \n'
+    ParamPop = 'Fit Parameters for Gamma Distribution (' + run['label'] + ')\n'
     ParamPop = ParamPop + " |Mean (1/s)  |Stand. Dev|Skew        |Excess Kurt"
     ParamPop = ParamPop + "\n |" + fmt(values[0], 12) + "|" + fmt(values[1], 15) + "|" + fmt(values[2], 15) + "|" + fmt(values[3], 14)
+    ParamPop = ParamPop + "\n\nSaved in: " + os.path.basename(out_name)
 
     #Create a Window With Parameters
     ParamTop = Toplevel()
     ParamTop.title("Fit Parameters")
-    ParamTop.geometry("500x60")  # (x,y)
-    Label_opt = Label(ParamTop, text=ParamPop , justify = 'left')
-    Label_opt.place(x=0, y=0, width=320, height=60)
+    Label(ParamTop, text=ParamPop, justify='left').pack(padx=10, pady=10)
     return
 
 #Fnction to control the wait time of the function that clears outputs if thr inputs are changed
@@ -1669,12 +1743,15 @@ Plot_g2.plot(tau, g2, color='red')
 Plot_g2.set_title("Data")
 Plot_g2.set_xlabel("Times (s)")
 canvas_g2 = FigureCanvasTkAgg(Figure_g2, root)
-canvas_g2.get_tk_widget().place(height=400,width=500, x=510, y=50)
+canvas_g2.get_tk_widget().place(height=364,width=500, x=510, y=50)
+toolbar_g2 = Add_Toolbar(canvas_g2, root, 'Data')
+toolbar_g2.place(height=36, width=500, x=510, y=414)
 
 #Initialize the Error Plot
 global Figure_Error, Plot_error, canvas_Error
 Figure_Error = Figure(dpi=85)
-Plot_error = Figure_Error.add_subplot(2,15 , (1,14))
+Plot_error = Figure_Error.add_subplot(1,15 , (1,14))
+Figure_Error.subplots_adjust(bottom=0.2, top=0.86)
 Plot_error.set_xscale('log')
 #Plot_error.set_yscale('symlog')
 Plot_error.tick_params(axis="y" , labelsize=9)
@@ -1683,7 +1760,84 @@ Plot_error.set_title("Normal Error")
 Plot_error.set_xlabel(" Times (s)")
 Plot_error.yaxis.tick_left()
 canvas_Error = FigureCanvasTkAgg(Figure_Error, root)
-canvas_Error.get_tk_widget().place(height=400,width=500, x=510, y=450)
+canvas_Error.get_tk_widget().place(height=239,width=500, x=510, y=450)
+toolbar_Error = Add_Toolbar(canvas_Error, root, 'Normal_Error')
+toolbar_Error.place(height=36, width=500, x=510, y=689)
+
+#Move the tau low, tau high and beta lines of the Data plot with the mouse (the entries are updated)
+#Not active while the pan or zoom tool of the toolbar is selected
+drag_guide = {'index': None, 'cursor': None}
+GUIDE_TOLERANCE = 6   #pixels
+
+#Index of the guide line close to the mouse (0 tau low, 1 tau high, 2 beta), None if no line is close
+def Guide_Line_Hit(event):
+    if (len(guide_lines) < 3 or event.inaxes is not Plot_g2 or toolbar_g2.mode != ''):
+        return None
+    best, best_dist = None, GUIDE_TOLERANCE
+    for index, line in enumerate(guide_lines):
+        if (index < 2):
+            pixel = Plot_g2.transData.transform((line.get_xdata()[0], Plot_g2.get_ylim()[0]))[0]
+            dist = abs(pixel - event.x)
+        else:
+            pixel = Plot_g2.transData.transform((Plot_g2.get_xlim()[0], line.get_ydata()[0]))[1]
+            dist = abs(pixel - event.y)
+        if (dist < best_dist):
+            best, best_dist = index, dist
+    return best
+
+def Set_Guide_Cursor(cursor):
+    if (drag_guide['cursor'] != cursor):
+        drag_guide['cursor'] = cursor
+        canvas_g2.set_cursor(cursor)
+
+def Guide_Press(event):
+    if (event.button != 1):
+        return
+    drag_guide['index'] = Guide_Line_Hit(event)
+
+def Guide_Motion(event):
+    global tau_low, tau_high, beta
+    index = drag_guide['index']
+    if (index is None):
+        #Only show which lines can be moved
+        hit = Guide_Line_Hit(event)
+        if (hit is None):
+            if (drag_guide['cursor'] is not None and toolbar_g2.mode == ''):
+                canvas_g2.set_cursor(Cursors.POINTER)
+            drag_guide['cursor'] = None
+        else:
+            Set_Guide_Cursor(Cursors.RESIZE_HORIZONTAL if hit < 2 else Cursors.RESIZE_VERTICAL)
+        return
+    if (event.inaxes is not Plot_g2 or event.xdata is None):
+        return
+    if (index < 2):
+        value = float('%.3g' % event.xdata)
+        #tau low must stay below tau high
+        other = float(guide_lines[1 - index].get_xdata()[0])
+        if (value <= 0 or (index == 0 and value >= other) or (index == 1 and value <= other)):
+            return
+        guide_lines[index].set_xdata([value, value])
+        entry = Entry_low if index == 0 else Entry_high
+        entry.delete(0, 'end')
+        entry.insert(0, str(value))
+        if (index == 0):
+            tau_low = value
+        else:
+            tau_high = value
+    else:
+        value = float('%.4g' % event.ydata)
+        guide_lines[2].set_ydata([value, value])
+        Entry_beta.delete(0, 'end')
+        Entry_beta.insert(0, str("{:.3e}".format(value)))
+        beta = value
+    canvas_g2.draw_idle()
+
+def Guide_Release(event):
+    drag_guide['index'] = None
+
+canvas_g2.mpl_connect('button_press_event', Guide_Press)
+canvas_g2.mpl_connect('motion_notify_event', Guide_Motion)
+canvas_g2.mpl_connect('button_release_event', Guide_Release)
 
 global Figure_prob,Plot_prob,canvas_prob
 
@@ -1694,7 +1848,9 @@ Plot_prob.plot(tau, g2, color='red')
 Plot_prob.set_title("Probability (Intensity)")
 Plot_prob.set_xlabel("Particle Size (nm)")
 canvas_prob = FigureCanvasTkAgg(Figure_prob, root)
-canvas_prob.get_tk_widget().place(height=415,width=510, x=0, y=285)
+canvas_prob.get_tk_widget().place(height=379,width=510, x=0, y=285)
+toolbar_prob = Add_Toolbar(canvas_prob, root, 'Size_Distribution')
+toolbar_prob.place(height=36, width=510, x=0, y=664)
 
 #Display the Copyright
 label_high = Label(root,text="(C) 2023 M. Salazar, H. Srivastav, A. Srivastava, S. Srivastava")

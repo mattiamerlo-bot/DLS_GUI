@@ -995,7 +995,8 @@ def Run():
         if(Entry_regularization.get()==''):
             Entry_regularization.insert(0,str('0.5'))
 
-    #Get the distributions for the Method Selected
+    #Get the distributions for the Method Selected (prob_plot: size distribution to plot, None for the linear fit)
+    prob_plot = None
     if(select_methods.get()=="Linear Fit"):
         color = 'b'
         label = 'linear'
@@ -1033,7 +1034,7 @@ def Run():
         D_dist = np.divide(gamma_dist,(q**2))*(10**-9)
         r_dist = np.divide(boltzman_con*temperature,np.multiply(6*np.pi*viscosity,D_dist))
         #If there is no value in min or max size to autofill a default value in. min is .01 times smaller and max is 100 times larger
-        Plot_Prob(r_dist, gamma_prob, color,label)
+        prob_plot = gamma_prob
     #If the Algorithuim desired is CONTIN or NNLS (alpha = 0)
     elif(select_methods.get()=="Contin" or select_methods.get()=="NNLS"):
         #g1_squared = np.divide(g2Norm,beta)
@@ -1063,7 +1064,7 @@ def Run():
 
         x = x/np.sum(x)
         Fit_data = np.multiply(Fit_data,beta)
-        Plot_Prob(r_dist, x, color,label)
+        prob_plot = x
     #If REPES is sleceted
     elif(select_methods.get()=="REPES"):
         #g1_squared = np.divide(g2Norm,beta)
@@ -1087,7 +1088,7 @@ def Run():
         Fit_data = np.multiply(np.square(Fit_data),beta)
         color = 'orangered'
         label = 'REPES'
-        Plot_Prob(r_dist, x, color,label)
+        prob_plot = x
     #If DYNALS is sleceted
     elif(select_methods.get()=="DYNALS"):
         #g1_squared = np.divide(g2Norm,beta)
@@ -1109,7 +1110,12 @@ def Run():
         Fit_data = np.multiply(np.square(Fit_data),beta)
         color = 'deepskyblue'
         label = 'DYNALS'
-        Plot_Prob(r_dist, x, color,label)
+        prob_plot = x
+
+    #A new fit on the same data gets a color not used by the fits already in the plots
+    color, label = Run_Style(color, label)
+    if (prob_plot is not None):
+        Plot_Prob(r_dist, prob_plot, color, label)
 
     #Plot the Normal Data Based on the model.
     #Bring the fit back to the units of the data
@@ -1240,6 +1246,24 @@ def round_up(n, decimals=0):
 def round_down(n, decimals=0):
     multiplier = 10 ** decimals
     return math.floor(n * multiplier) / multiplier
+
+#Colors for the fits after the first one of each method (red is left to the data)
+EXTRA_COLORS = ('tab:orange', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray', 'tab:olive', 'tab:cyan', 'tab:blue',
+                'tab:green', 'navy', 'darkgoldenrod', 'teal', 'indigo', 'lime', 'sienna', 'slategray')
+
+#Color and legend label of a new fit: the color of the method if no fit in the plots uses it, otherwise a free color;
+#if the same method is already in the plots the label gets the number of the fit (as in the Export lists)
+def Run_Style(color, label):
+    used = set()
+    for line in list(Plot_g2.lines)[1:] + list(Plot_prob.lines)[1:] + list(Plot_error.lines)[1:]:
+        if line not in guide_lines:
+            used.add(matplotlib.colors.to_hex(line.get_color()))
+    if (matplotlib.colors.to_hex(color) in used):
+        free = [c for c in EXTRA_COLORS if matplotlib.colors.to_hex(c) not in used]
+        color = free[0] if free else EXTRA_COLORS[len(fit_runs) % len(EXTRA_COLORS)]
+    if any(run['method'] == select_methods.get() for run in fit_runs):
+        label = label + " #" + str(len(fit_runs) + 1)
+    return color, label
 
 #Plot the R-dist. The x range is computed from all the distributions in the plot (the first line is the empty place
 #holder): it covers the points above 0.1% of the peak of each distribution, with a margin, inside the radius grid

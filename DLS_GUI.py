@@ -1129,7 +1129,9 @@ def Run():
         run_label = run_label + ", Alpha " + Entry_regularization.get()
     if (last_method in REG_METHODS):
         run_label = run_label + ", " + Entry_min.get() + " - " + Entry_max.get() + " nm (parameters of the Quad Fit)"
-    fit_runs.append({'label': run_label, 'method': last_method, 'Fit_Param': np.array(Fit_Param, dtype=float)})
+    run = Current_Fit_Data()
+    run.update({'label': run_label, 'Fit_Param': np.array(Fit_Param, dtype=float)})
+    fit_runs.append(run)
 
 #This function fills in the Min and Max size Entries if a regularization method is selected from the drop down menu
 def Drop_Fun(Input):
@@ -1379,21 +1381,28 @@ def Export_L_Curve(RegPar, Resid, SmoothNorm, Curvature, index_opt):
             fp.write(" " + "".join(cell(v) for v in (RegPar[index], Resid[index], SmoothNorm[index], Curvature[index])).rstrip() + "\n")
     return
 
-#Write the fit data, error, R-dist, Prob and Tau of the last analysis
-def Write_FitData():
-    global tau, error , r_dist,x , Fit_data,gamma_prob,beta,B
+#Copy of the results of the last analysis (tau, fit, error, R-dist and Prob, beta, method and alpha)
+def Current_Fit_Data():
+    #Alpha used by the method (NNLS: no regularization, the other methods do not use it)
+    alpha_text = str(Entry_regularization.get()) if last_method in ("Contin", "REPES") else ("0" if last_method == "NNLS" else "N/A")
     #Probability of the size distribution (empty for the linear fit)
     prob = x if last_method in REG_METHODS else gamma_prob
+    return {'method': last_method, 'alpha': alpha_text, 'beta': Beta_Data_Units(beta, B, data_normal),
+            'tau': np.array(tau, dtype=float), 'Fit_data': np.array(Fit_data, dtype=float),
+            'error': np.array(error, dtype=float), 'r_dist': np.array(r_dist, dtype=float),
+            'prob': np.array(prob, dtype=float)}
+
+#Write the fit data, error, R-dist, Prob and Tau of one analysis (dictionary made by Current_Fit_Data)
+def Write_FitData(run, out_name):
+    tau, Fit_data, error, r_dist, prob = run['tau'], run['Fit_data'], run['error'], run['r_dist'], run['prob']
     R_len = len(r_dist)
     Tau_len = len(tau)
     largest = max(Tau_len, R_len)
 
     #Columns separated by spaces (fixed width, empty cells where a column is shorter)
     #Three cases equal length, tau larger and R-size larger
-    with open(Output_Name("_FitData.txt"), 'w') as fp:
-        #Alpha used by the method (NNLS: no regularization, the other methods do not use it)
-        alpha_text = str(Entry_regularization.get()) if last_method in ("Contin", "REPES") else ("0" if last_method == "NNLS" else "N/A")
-        fp.write(" Method: "+ last_method+" Alpha: "+ alpha_text+" "+" Beta: "+ str("{:.5e}".format(Beta_Data_Units(beta, B, data_normal)))+" "+"\n\n")
+    with open(out_name, 'w') as fp:
+        fp.write(" Method: "+ run['method']+" Alpha: "+ run['alpha']+" "+" Beta: "+ str("{:.5e}".format(run['beta']))+" "+"\n\n")
         fp.write(" Tau       G2_Fit       Error      R-Size    Prob \n\n")
 
         for index in range(largest):
@@ -1415,14 +1424,18 @@ def Write_FitData():
 
 #Export the fit data,error,R-dist, Prob and Tau from the multiangle algorithuim
 def MultiExport():
-    Write_FitData()
+    Write_FitData(Current_Fit_Data(), Output_Name("_FitData.txt"))
 
-#Export the fit data, error, R-dist, Prob AND TAU
+#Export the fit data, error, R-dist, Prob AND TAU in <file>_FitData_<method>.txt
+#If the plots show more than one fit, the user chooses which one to export
 def Export():
-    if(not results_ready):
+    if(not results_ready or len(fit_runs) == 0):
         raise ValueError("No results to export: press Run first.")
-    Write_FitData()
-    messagebox.showinfo("Export Fit", "Fit data saved in:\n" + Output_Name("_FitData.txt"))
+    def Write_Run(run):
+        out_name = Output_Name("_FitData_" + run['method'].replace(' ', '_') + ".txt")
+        Write_FitData(run, out_name)
+        messagebox.showinfo("Export Fit", "Fit data (" + run['label'] + ") saved in:\n" + out_name)
+    Choose_Run("Export Fit", Write_Run)
     return
 
 #Export the parameters for the cumulant expansion, will spit out the parameters used for the generation of min and max size if a regularization method is selceted
@@ -1430,12 +1443,17 @@ def Export():
 def ExportParams():
     if(not results_ready or len(fit_runs) == 0):
         raise ValueError("No results to export: press Run first.")
+    Choose_Run("Export Fit Parameters", Write_Fit_Params)
+    return
+
+#Call action with the analysis to export: directly if the plots show only one fit, otherwise the user chooses it from a list
+def Choose_Run(title, action):
     if (len(fit_runs) == 1):
-        Write_Fit_Params(fit_runs[0])
+        action(fit_runs[0])
         return
 
     ChooseTop = Toplevel(root)
-    ChooseTop.title("Export Fit Parameters")
+    ChooseTop.title(title)
     ChooseTop.transient(root)
     Label(ChooseTop, text="Choose the fit to export:", anchor='w').pack(fill='x', padx=10, pady=(10, 2))
     List_runs = Listbox(ChooseTop, width=75, height=min(len(fit_runs), 10), exportselection=False)
@@ -1451,7 +1469,7 @@ def ExportParams():
             return
         run = fit_runs[chosen[0]]
         ChooseTop.destroy()
-        Write_Fit_Params(run)
+        action(run)
 
     Frame_choose = Frame(ChooseTop)
     Frame_choose.pack(pady=10)

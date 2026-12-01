@@ -9,6 +9,8 @@ moves them under the new version, and they become the notes of the GitHub releas
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-01
+
 ### Added
 - Automatic update from the GitHub releases: at start-up DLS GUI checks for a new version and can
   download and install it (Help → Check for Updates, can be turned off).

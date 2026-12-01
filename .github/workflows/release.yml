@@ -98,11 +98,12 @@ jobs:
       - name: Test the .deb (install and start the program)
         run: |
           sudo apt-get install -y xvfb ./out/DLS_GUI-linux-amd64.deb
+          # started through /usr/bin/dls-gui: the process name is dls-gui
           xvfb-run -a dls-gui > app.log 2>&1 &
           sleep 20
           cat app.log
-          pgrep -f /opt/dls-gui/DLS_GUI || { echo "::error::DLS GUI did not start"; exit 1; }
-          pkill -f /opt/dls-gui/DLS_GUI || true
+          pgrep -a -x dls-gui || { echo "::error::DLS GUI did not start"; exit 1; }
+          pkill -x dls-gui || true
       - uses: actions/upload-artifact@v5
         with:
           name: linux
@@ -114,7 +115,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-latest       # Apple Silicon (M1, M2, ...)
+          - runner: macos-14           # Apple Silicon (M1, M2, ...)
             arch: arm64
           - runner: macos-15-intel     # Intel Macs
             arch: x86_64
@@ -154,7 +155,11 @@ jobs:
 
   release:
     needs: [version, windows, linux, macos]
-    if: github.ref_type == 'tag'
+    # Published even if a macOS build fails (macOS runners are sometimes not available): the Macs
+    # without their .dmg are sent to the release page by the updater; rerun the failed job to add it
+    if: >-
+      github.ref_type == 'tag' && !cancelled() && needs.version.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

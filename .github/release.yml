@@ -1,0 +1,12 @@
+# Categories of the release notes generated automatically by GitHub from the merged pull requests
+# (labels of the pull requests). They are added after the CHANGELOG.md section.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: New features
+      labels: [enhancement, feature]
+    - title: Bug fixes
+      labels: [bug, fix]
+    - title: Other changes
+      labels: ["*"]

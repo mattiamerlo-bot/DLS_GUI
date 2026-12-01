@@ -1,4 +1,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Latest release](https://img.shields.io/github/v/release/mattiamerlo-bot/DLS_GUI?label=download&sort=semver)](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest)
+[![Release](https://github.com/mattiamerlo-bot/DLS_GUI/actions/workflows/release.yml/badge.svg)](https://github.com/mattiamerlo-bot/DLS_GUI/actions/workflows/release.yml)
 
 # DLS-GUI
 
@@ -20,6 +22,31 @@ To cite DLS GUI in publications please use:
 
 DLS GUI Preview:  
 <img src="https://user-images.githubusercontent.com/24664516/240789627-b0fefd48-34e2-4d19-855d-383978a77883.png" alt="GUI_Mac" width=50% height=50%/>
+
+Download
+--------
+
+Ready-to-use installers of the latest version (no Python needed):
+
+| System | Download |
+|---|---|
+| Windows 10/11 | [DLS_GUI-windows-x64-setup.exe](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest/download/DLS_GUI-windows-x64-setup.exe) (or the [portable zip](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest/download/DLS_GUI-windows-x64-portable.zip)) |
+| Debian / Ubuntu | [DLS_GUI-linux-amd64.deb](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest/download/DLS_GUI-linux-amd64.deb) |
+| macOS Apple Silicon (M1, M2, ...) | [DLS_GUI-macos-arm64.dmg](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest/download/DLS_GUI-macos-arm64.dmg) |
+| macOS Intel | [DLS_GUI-macos-x86_64.dmg](https://github.com/mattiamerlo-bot/DLS_GUI/releases/latest/download/DLS_GUI-macos-x86_64.dmg) |
+
+All versions and their changes: [Releases](https://github.com/mattiamerlo-bot/DLS_GUI/releases) and [CHANGELOG.md](CHANGELOG.md).
+
+* **Windows**: run the setup (no administrator rights needed). The installers are not signed: if
+  Windows shows "Windows protected your PC" click *More info* → *Run anyway*.
+* **Debian / Ubuntu**: `sudo apt install ./DLS_GUI-linux-amd64.deb`, then start *DLS GUI* from the
+  applications menu or with `dls-gui`.
+* **macOS**: open the .dmg and drag *DLS_GUI* into *Applications*. The app is not notarized: the first
+  time right-click it → *Open* (or *System Settings → Privacy & Security → Open Anyway*).
+
+**Automatic updates**: at start-up DLS GUI checks whether a new version was published on GitHub and
+offers to download and install it. Use *Help → Check for Updates* to check by hand, and
+*Help → Check for Updates at Start-up* to turn the automatic check off.
 
 Installation and Compilation
 ------------

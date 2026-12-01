@@ -11,7 +11,12 @@ import re
 
 #Initialize the GUI
 root = Tk()
-root.title('DLS GUI')
+import sys
+import updater
+from version import __version__
+root.title('DLS GUI ' + __version__)
+#Windows: lets the installer of an update wait for the GUI to close
+_running_mutex = updater.Hold_Running_Mutex()
 #root.configure(bg='white')
 root.geometry("1050x725")#(x,y)
 
@@ -1898,6 +1903,43 @@ toolbar_prob.place(height=36, width=510, x=0, y=664)
 label_high = Label(root,text="(C) 2023 M. Salazar, H. Srivastav, A. Srivastava, S. Srivastava")
 label_high.place(height=25,width=510, x=0, y=700)
 
+
+#Help menu: manual, updates from GitHub, version
+def Open_Manual():
+    folder = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
+    candidates = [os.path.join(folder, 'DLS GUI Manual.pdf'),
+                  os.path.join(folder, '..', 'Resources', 'DLS GUI Manual.pdf'),
+                  os.path.join(folder, 'share', 'DLS GUI Manual.pdf')]
+    for path in candidates:
+        if os.path.exists(path):
+            if sys.platform == 'win32':
+                os.startfile(path)
+            else:
+                import subprocess
+                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', path])
+            return
+    messagebox.showerror("DLS GUI Manual", "The manual (DLS GUI Manual.pdf) was not found.")
+
+def Toggle_Auto_Update():
+    settings = updater.Load_Settings()
+    settings['auto_check'] = bool(auto_update_var.get())
+    updater.Save_Settings(settings)
+
+menubar = Menu(root)
+help_menu = Menu(menubar, tearoff=0)
+help_menu.add_command(label="User Manual", command=Open_Manual)
+help_menu.add_separator()
+help_menu.add_command(label="Check for Updates...", command=lambda: updater.Check_Now(root))
+auto_update_var = BooleanVar(value=updater.Load_Settings().get('auto_check', True))
+help_menu.add_checkbutton(label="Check for Updates at Start-up", variable=auto_update_var, command=Toggle_Auto_Update)
+help_menu.add_command(label="Release Page", command=lambda: __import__('webbrowser').open(updater.RELEASES_PAGE))
+help_menu.add_separator()
+help_menu.add_command(label="About DLS GUI", command=lambda: updater.Show_About(root))
+menubar.add_cascade(label="Help", menu=help_menu)
+root.config(menu=menubar)
+
+#Look for a newer version on GitHub (in background, silent if there is none or there is no internet)
+updater.Start_Automatic_Check(root)
 
 #Keep the GUI looping to account for changes in entries
 root.mainloop()

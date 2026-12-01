@@ -1,0 +1,155 @@
+# Builds the installers and publishes a GitHub Release.
+#
+#  - push of a tag vX.Y.Z (python scripts/release.py X.Y.Z --push): builds Windows, Linux and macOS
+#    and publishes the release "DLS GUI X.Y.Z" with the installers. The GUIs already installed
+#    find it with the automatic update.
+#  - "Run workflow" from the Actions tab: test build only, the installers are attached to the run
+#    as artifacts and nothing is published.
+#  - push to a branch that changes the build files: test build as well (nothing is published).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+    branches: ["**"]
+    paths:
+      - "setup.py"
+      - "requirements.txt"
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Read version.py and check the tag
+        run: |
+          VERSION=$(python3 -c "import version; print(version.__version__)")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version.py ($VERSION)"
+            exit 1
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Build executable
+        run: python setup.py build_exe --no-compress
+      - name: Build installer and portable zip
+        shell: pwsh
+        run: |
+          $build = (Get-ChildItem build -Directory -Filter "exe.*" | Select-Object -First 1).FullName
+          # Recent Inno Setup 6 (the script needs 6.3 or newer)
+          choco upgrade innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $iscc "/DAppVersion=${{ needs.version.outputs.version }}" "/DSourceDir=$build" "/DOutputDir=$PWD\out" packaging\windows\DLS_GUI.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path "$build\*" -DestinationPath out\DLS_GUI-windows-x64-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+
+  linux:
+    needs: version
+    # Oldest supported Ubuntu: the program then runs on newer distributions too (glibc)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Build executable
+        run: python setup.py build_exe --no-compress
+      - name: Build .deb
+        run: |
+          BUILD=$(ls -d build/exe.*| head -n 1)
+          mkdir -p out
+          bash packaging/linux/build_deb.sh "${{ needs.version.outputs.version }}" "$BUILD" out/DLS_GUI-linux-amd64.deb
+          tar -C "$BUILD" -czf out/DLS_GUI-linux-x86_64-portable.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest       # Apple Silicon (M1, M2, ...)
+            arch: arm64
+          - runner: macos-15-intel     # Intel Macs
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Build .app and .dmg
+        run: python setup.py bdist_dmg
+      - name: Collect .dmg
+        run: |
+          mkdir -p out
+          DMG=$(find build dist -name "*.dmg" 2>/dev/null | head -n 1)
+          cp "$DMG" "out/DLS_GUI-macos-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: out/*
+
+  release:
+    needs: [version, windows, linux, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          python3 scripts/changelog_section.py "${{ needs.version.outputs.version }}" > notes.md
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: DLS GUI ${{ needs.version.outputs.version }}
+          body_path: notes.md
+          generate_release_notes: true
+          make_latest: true
+          files: assets/*
